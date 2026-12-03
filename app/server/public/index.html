@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b1324" />
+  <title>Pulseboard — Live sensor monitor</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="module" src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M3 16h6l4-9 6 18 4-9h6" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>pulse<span class="brand-muted">board</span></span></div>
+      <div class="nav-group"><span class="nav-caption">WORKSPACE</span><div class="nav-active"><span class="mini-icon">◫</span> Live overview <span class="nav-indicator"></span></div><div class="nav-subtle"><span class="mini-icon">≋</span> Signal monitor</div></div>
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-footer"><div class="status-dot" id="sidebarDot"></div><div><strong id="sideStatus">Connecting</strong><small>Local telemetry system</small></div></div>
+      <div class="sidebar-note">STM32 · ESP32-S3 · TypeScript<br/>Local development build</div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar"><div class="breadcrumbs">Workspace <span>/</span> Live overview</div><div class="topbar-right"><span class="topbar-time" id="clock">--:--:--</span><span class="pill" id="connectionPill"><span class="status-dot"></span><span id="connectionText">Connecting</span></span></div></header>
+      <section class="intro"><div class="eyebrow"><span class="eyebrow-square"></span> REAL-TIME HEALTH TELEMETRY</div><div class="heading-row"><div><h1>Live sensor overview<span class="heading-period">.</span></h1><p class="subtitle">Measurements flowing from your STM32 through ESP32-S3 to this dashboard.</p></div><div class="updated-card"><span>LAST DEVICE UPDATE</span><strong id="lastUpdate">No data yet</strong><small id="deviceId">Device —</small></div></div></section>
+
+      <section class="health-banner" id="healthBanner" role="status" aria-live="polite"><span class="health-icon">●</span><div><strong id="healthTitle">Waiting for sensor readings</strong><p id="healthDescription">Start the STM32 and ESP32-S3 to stream live measurements.</p></div><span id="healthAge">—</span></section>
+
+      <section class="metrics" aria-label="Current readings">
+        <article class="metric-card temp-card"><div class="metric-header"><span>Body temperature sensor</span><span class="metric-icon">°</span></div><div class="metric-value"><span id="temperature">—</span><span class="unit">°C</span></div><div class="metric-bottom"><span class="metric-tag">KY-001</span><span>DS18B20</span></div></article>
+        <article class="metric-card"><div class="metric-header"><span>Heart rate estimate</span><span class="metric-icon icon-heart">♥</span></div><div class="metric-value"><span id="bpm">—</span><span class="unit">BPM</span></div><div class="metric-bottom"><span class="metric-tag" id="fingerTag">No finger</span><span>MAX30100</span></div></article>
+        <article class="metric-card"><div class="metric-header"><span>SpO₂ demo estimate</span><span class="metric-icon icon-drop">◈</span></div><div class="metric-value"><span id="spo2">—</span><span class="unit">%</span></div><div class="metric-bottom"><span class="metric-tag tag-warn">Uncalibrated</span><span>Not medical-grade</span></div></article>
+        <article class="metric-card"><div class="metric-header"><span>Optical sensor signal</span><span class="metric-icon">⌁</span></div><div class="optical-readings"><div><small>Infrared</small><strong id="ir">—</strong></div><div class="separator"></div><div><small>Red LED</small><strong id="red">—</strong></div></div><div class="metric-bottom"><span class="metric-tag">Raw 16-bit</span><span>MAX30100</span></div></article>
+      </section>
+
+      <section class="chart-grid">
+        <article class="panel"><div class="panel-head"><div><span class="panel-overline">MEASUREMENT TREND</span><h2>Temperature <span class="panel-unit">°C</span></h2></div><div class="legend"><i class="legend-dot teal"></i> Temperature</div></div><div class="plot-area"><canvas id="tempChart" role="img" aria-label="Temperature history chart"></canvas><div class="plot-empty" id="tempEmpty">Waiting for temperature history…</div></div><div class="chart-foot"><span>Recent readings</span><span>Last 2 minutes</span></div></article>
+        <article class="panel"><div class="panel-head"><div><span class="panel-overline">ESTIMATED PULSE RATE</span><h2>Heart rate <span class="panel-unit">BPM</span></h2></div><div class="legend"><i class="legend-dot violet"></i> BPM</div></div><div class="plot-area"><canvas id="bpmChart" role="img" aria-label="Heart rate estimate history chart"></canvas><div class="plot-empty" id="bpmEmpty">Waiting for a valid pulse estimate…</div></div><div class="chart-foot"><span>Gaps represent unavailable estimates</span><span>Last 2 minutes</span></div></article>
+        <article class="panel wide-panel"><div class="panel-head"><div><span class="panel-overline">SENSOR INTENSITY · NOT A PULSE WAVEFORM</span><h2>Optical readings <span class="panel-unit">relative scale</span></h2></div><div class="legend-group"><span class="legend"><i class="legend-dot amber"></i> Infrared</span><span class="legend"><i class="legend-dot pink"></i> Red</span></div></div><div class="plot-area optical-area"><canvas id="opticalChart" role="img" aria-label="Normalized infrared and red optical intensity history chart"></canvas><div class="plot-empty" id="opticalEmpty">Waiting for optical samples…</div></div><div class="chart-foot"><span>Each color independently normalized to show trends</span><span>1 sample / second from ESP32-S3</span></div></article>
+      </section>
+      <footer class="page-footer"><span><span class="footer-bullet"></span> End-to-end prototype · Data stored temporarily in server memory</span><span>For educational use only. BPM is estimated; SpO₂ is not clinically calibrated.</span></footer>
+    </main>
+  </div>
+</body>
+</html>

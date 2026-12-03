@@ -1,0 +1,25 @@
+{
+  "name": "stm32-telemetry-stage4-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm run build:client && tsx watch src/server.ts",
+    "start": "npm run build:client && tsx src/server.ts",
+    "build:client": "esbuild client/main.ts --bundle --target=es2022 --format=esm --outfile=public/app.js",
+    "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p client/tsconfig.json",
+    "test:smoke": "node scripts/smoke-test.mjs"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.5",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,2 @@
+../Core/Src/app_stage2.c:17:6:AppStage2_Init	1
+../Core/Src/app_stage2.c:23:6:AppStage2_Loop	11
