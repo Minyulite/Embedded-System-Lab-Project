@@ -45,6 +45,9 @@ extern UART_HandleTypeDef huart2;
 
 #define I2C_REINIT_AFTER_ERRORS  20U
 
+/* Raw IR/RED pairs kept for the Stage 5 waveform stream (~2.5 s). */
+#define WAVE_RING_CAPACITY       256U
+
 #define TEMP_CONVERSION_MS       800U   /* DS18B20 12-bit max 750 ms */
 #define TEMP_PERIOD_MS           1000U
 #define UART_PRINT_MS           1000U
@@ -66,6 +69,12 @@ static uint8_t g_i2c_fail_streak = 0U;
 #define BUZZER_TEST_MAX_MS       2000U
 static uint8_t g_buzz_active = 0U;
 static uint32_t g_buzz_until_ms = 0U;
+
+/* Separate transmission ring: keeps unprocessed raw samples even when
+ * the finger is absent. Independent of the ppg_proc filter state.
+ */
+static AppStage1_WaveSample g_wave_ring[WAVE_RING_CAPACITY];
+static uint32_t g_wave_written = 0U; /* monotonically increasing sample index */
 
 /* ---------------------- 1-Wire / DS18B20 ------------------------- */
 static void OW_InitTiming(void)
@@ -339,6 +348,13 @@ static void Max_ProcessFIFO(void)
         g_data.ir_raw = ir;
         g_data.red_raw = red;
         g_data.samples_received++;
+
+        /* Save EVERY successfully-read sensor pair for the waveform stream,
+         * before any finger/quality decision in the PPG pipeline. */
+        g_wave_ring[g_wave_written % WAVE_RING_CAPACITY].ir = ir;
+        g_wave_ring[g_wave_written % WAVE_RING_CAPACITY].red = red;
+        g_wave_written++;
+
         if (ir < PPG_FINGER_OFF_COUNTS || red < PPG_FINGER_OFF_COUNTS ||
             ir >= PPG_SATURATION_COUNTS || red >= PPG_SATURATION_COUNTS) {
             g_data.samples_rejected++;
@@ -428,6 +444,7 @@ uint8_t AppStage1_Init(void)
     memset(&g_data, 0, sizeof(g_data));
     Ppg_Init(&g_ppg);
     g_i2c_fail_streak = 0U;
+    g_wave_written = 0U;
     OW_InitTiming();
     HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_RESET);
     if (!Max_Init()) { return 0U; }
@@ -463,4 +480,29 @@ void AppStage1_BuzzerPulse(uint16_t duration_ms)
     if (duration_ms > BUZZER_TEST_MAX_MS) { duration_ms = BUZZER_TEST_MAX_MS; }
     g_buzz_until_ms = HAL_GetTick() + duration_ms;
     g_buzz_active = (duration_ms > 0U) ? 1U : 0U;
+}
+
+uint16_t AppStage1_CopyWave(uint32_t *cursor,
+                            AppStage1_WaveSample *out,
+                            uint16_t capacity,
+                            uint32_t *overwritten)
+{
+    if (cursor == NULL || out == NULL || capacity == 0U) { return 0U; }
+    const uint32_t written = g_wave_written;
+    uint32_t pending = (uint32_t)(written - *cursor);
+    if (overwritten != NULL) { *overwritten = 0U; }
+
+    if (pending > WAVE_RING_CAPACITY) {
+        const uint32_t lost = pending - WAVE_RING_CAPACITY;
+        *cursor += lost;
+        if (overwritten != NULL) { *overwritten = lost; }
+        pending = WAVE_RING_CAPACITY;
+    }
+
+    uint16_t count = (pending < (uint32_t)capacity)
+                     ? (uint16_t)pending : capacity;
+    for (uint16_t i = 0U; i < count; ++i) {
+        out[i] = g_wave_ring[(*cursor + i) % WAVE_RING_CAPACITY];
+    }
+    return count;
 }

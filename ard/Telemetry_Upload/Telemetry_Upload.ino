@@ -9,9 +9,9 @@
 #include <string.h>
 
 // EDIT THESE 3 SETTINGS. Use the PC's Wi-Fi IPv4 address, not localhost.
-constexpr char WIFI_SSID[] = "YOUR_WIFI_NAME";
-constexpr char WIFI_PASSWORD[] = "YOUR_WIFI_PASSWORD";
-constexpr char SERVER_BASE_URL[] = "http://192.168.1.42:8080";
+constexpr char WIFI_SSID[] = "x";
+constexpr char WIFI_PASSWORD[] = "x";
+constexpr char SERVER_BASE_URL[] = "http://10.40.173.13:8080";
 
 constexpr int UART_RX_PIN = 17;             // STM32 PA9 (USART1 TX) -> GPIO17
 constexpr int UART_TX_PIN = 18;             // -> STM32 PA10 (USART1 RX), needed for the buzzer test
