@@ -14,7 +14,14 @@ type Telemetry = {
   bpm: number | null;
   spo2_demo: number | null;
   finger_detected: boolean;
+  // Added by STM32 frame version 2; absent when an older uploader sends.
+  signal_status?: SignalStatus | null;
+  ratio_r?: number | null;
+  perfusion_index?: number | null;
 };
+
+const SIGNAL_STATUSES = ['no_finger', 'settling', 'low_signal', 'motion', 'saturated', 'ok'] as const;
+type SignalStatus = (typeof SIGNAL_STATUSES)[number];
 
 type ReceivedTelemetry = Telemetry & { received_at: string };
 
@@ -64,6 +71,10 @@ const isFiniteNumber = (x: unknown): x is number =>
   typeof x === 'number' && Number.isFinite(x);
 const isOptionalNumber = (x: unknown): x is number | null =>
   x === null || isFiniteNumber(x);
+// For fields that older uploaders omit entirely.
+const isAbsentOrNumber = (x: unknown): boolean => x === undefined || isOptionalNumber(x);
+const isAbsentOrStatus = (x: unknown): boolean =>
+  x === undefined || x === null || (typeof x === 'string' && (SIGNAL_STATUSES as readonly string[]).includes(x));
 
 // Keep the original Stage 3 payload and its validation rules.
 function isTelemetry(value: unknown): value is Telemetry {
@@ -79,7 +90,10 @@ function isTelemetry(value: unknown): value is Telemetry {
     isFiniteNumber(x.red) && x.red >= 0 && x.red <= 65535 &&
     isOptionalNumber(x.bpm) &&
     isOptionalNumber(x.spo2_demo) &&
-    typeof x.finger_detected === 'boolean'
+    typeof x.finger_detected === 'boolean' &&
+    isAbsentOrStatus(x.signal_status) &&
+    isAbsentOrNumber(x.ratio_r) &&
+    isAbsentOrNumber(x.perfusion_index)
   );
 }
 
@@ -111,19 +125,80 @@ app.post('/api/telemetry', (req, res) => {
     return;
   }
 
-  latest = { ...req.body, received_at: new Date().toISOString() };
+  // Copy known fields only, so unexpected keys are not stored or broadcast.
+  const body = req.body as Telemetry;
+  latest = {
+    device_id: body.device_id,
+    sequence: body.sequence,
+    stm32_ms: body.stm32_ms,
+    temperature_c: body.temperature_c,
+    ir: body.ir,
+    red: body.red,
+    bpm: body.bpm,
+    spo2_demo: body.spo2_demo,
+    finger_detected: body.finger_detected,
+    signal_status: body.signal_status ?? null,
+    ratio_r: body.ratio_r ?? null,
+    perfusion_index: body.perfusion_index ?? null,
+    received_at: new Date().toISOString(),
+  };
   history.push(latest);
   if (history.length > HISTORY_LIMIT) history.shift();
 
-  // Keep Stage 3's response shape for the existing ESP32-S3 uploader.
-  res.status(200).json({ received: true, sequence: latest.sequence });
+  // Keep Stage 3's response shape; a pending command rides along with it,
+  // because the ESP32-S3 only talks to the server when it POSTs.
+  const command = takePendingBuzzer();
+  res.status(200).json({
+    received: true,
+    sequence: latest.sequence,
+    command: command ? { type: 'buzzer', duration_ms: command.duration_ms } : null,
+  });
   broadcast({ type: 'telemetry', data: latest });
+  if (command) {
+    broadcast({ type: 'buzzer', status: 'sent', id: command.id });
+    console.log(`buzzer #${command.id} ${command.duration_ms} ms -> ESP32-S3`);
+  }
 
   console.log(`seq=${latest.sequence} temp=${latest.temperature_c ?? 'NA'}C ` +
     `IR=${latest.ir} RED=${latest.red} BPM=${latest.bpm ?? 'NA'} ` +
-    `SpO2_demo=${latest.spo2_demo ?? 'NA'} finger=${latest.finger_detected} ` +
+    `SpO2_demo=${latest.spo2_demo ?? 'NA'} R=${latest.ratio_r ?? 'NA'} ` +
+    `PI=${latest.perfusion_index ?? 'NA'} status=${latest.signal_status ?? 'NA'} ` +
+    `finger=${latest.finger_detected} ` +
     `clients=${wss.clients.size}`);
 });
+
+// ---- Manual buzzer test: browser -> server -> (telemetry reply) -> ESP32 -> STM32
+type BuzzerCommand = { id: number; duration_ms: number; requested_at: number };
+const BUZZER_DEFAULT_MS = 500;
+const BUZZER_MAX_MS = 2000;
+const BUZZER_EXPIRE_MS = 10000;  // the device POSTs about once per second
+let pendingBuzzer: BuzzerCommand | null = null;
+let nextBuzzerId = 1;
+
+function takePendingBuzzer(): BuzzerCommand | null {
+  const command = pendingBuzzer;
+  pendingBuzzer = null;
+  return command;
+}
+
+app.post('/api/buzzer', (req, res) => {
+  const requested = (req.body as { duration_ms?: unknown } | undefined)?.duration_ms;
+  const duration = requested === undefined ? BUZZER_DEFAULT_MS : requested;
+  if (!Number.isInteger(duration) || (duration as number) < 50 || (duration as number) > BUZZER_MAX_MS) {
+    res.status(400).json({ error: `duration_ms must be an integer from 50 to ${BUZZER_MAX_MS}` });
+    return;
+  }
+  pendingBuzzer = { id: nextBuzzerId++, duration_ms: duration as number, requested_at: Date.now() };
+  res.status(202).json({ queued: true, id: pendingBuzzer.id, duration_ms: pendingBuzzer.duration_ms });
+  broadcast({ type: 'buzzer', status: 'queued', id: pendingBuzzer.id });
+});
+
+const buzzerExpiry = setInterval(() => {
+  if (pendingBuzzer && Date.now() - pendingBuzzer.requested_at > BUZZER_EXPIRE_MS) {
+    broadcast({ type: 'buzzer', status: 'expired', id: pendingBuzzer.id });
+    pendingBuzzer = null;
+  }
+}, 1000);
 
 // Stage 5: raw MAX30100 sample-pair batches, separate from 1 Hz telemetry.
 app.post('/api/waveform', (req, res) => {
@@ -232,12 +307,15 @@ const heartbeat = setInterval(() => {
     connection.ping();
   }
 }, 30000);
-server.on('close', () => clearInterval(heartbeat));
+server.on('close', () => {
+  clearInterval(heartbeat);
+  clearInterval(buzzerExpiry);
+});
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? '0.0.0.0';
 server.listen(port, host, () => {
   console.log(`Stage 5 dashboard listening at http://localhost:${port}`);
   console.log('GET /, /health, /api/latest, /api/history, /api/waveform');
-  console.log('POST /api/telemetry, POST /api/waveform, WebSocket /ws');
+  console.log('POST /api/telemetry, POST /api/waveform, POST /api/buzzer, WebSocket /ws');
 });

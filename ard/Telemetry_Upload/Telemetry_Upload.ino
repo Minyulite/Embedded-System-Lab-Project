@@ -14,7 +14,7 @@ constexpr char WIFI_PASSWORD[] = "x";
 constexpr char SERVER_BASE_URL[] = "http://10.40.173.13:8080";
 
 constexpr int UART_RX_PIN = 17;             // STM32 PA9 (USART1 TX) -> GPIO17
-constexpr int UART_TX_PIN = 18;             // optional STM32 PA10 (USART1 RX)
+constexpr int UART_TX_PIN = 18;             // -> STM32 PA10 (USART1 RX), needed for the buzzer test
 constexpr uint32_t UART_BAUD = 115200;
 constexpr size_t UART_LINE_CAPACITY = 256;
 constexpr uint16_t MAX_WAVE_PER_UART_FRAME = 10;
@@ -45,6 +45,9 @@ struct SensorReading {
   long bpm10;
   long spo2Demo10;
   bool finger;
+  int status;        // -1 = not sent (version 1 frame)
+  long ratio1000;    // -1 = invalid
+  long perfusion100; // -1 = invalid
 };
 
 struct WaveSample {
@@ -144,14 +147,18 @@ static void handleWavePayload(char *payload) {
 }
 
 static void handleSummaryPayload(const char *payload) {
-  unsigned int version = 0, ir = 0, red = 0, finger = 0;
+  // Version 1: 9 fields. Version 2 adds status, ratio_x1000, perfusion_x100.
+  unsigned int version = 0, ir = 0, red = 0, finger = 0, status = 0;
   unsigned long seq = 0, uptime = 0;
-  long temp = 0, bpm10 = 0, spo2demo10 = 0;
+  long temp = 0, bpm10 = 0, spo2demo10 = 0, ratio1000 = -1, perfusion100 = -1;
   char extra = '\0';
-  int fields = sscanf(payload, "%u,%lu,%lu,%ld,%u,%u,%ld,%ld,%u%c",
+  int fields = sscanf(payload, "%u,%lu,%lu,%ld,%u,%u,%ld,%ld,%u,%u,%ld,%ld%c",
                       &version, &seq, &uptime, &temp, &ir, &red,
-                      &bpm10, &spo2demo10, &finger, &extra);
-  if (fields != 9 || version != 1 || finger > 1) {
+                      &bpm10, &spo2demo10, &finger, &status, &ratio1000,
+                      &perfusion100, &extra);
+  const bool v1 = version == 1 && fields == 9;
+  const bool v2 = version == 2 && fields == 12 && status <= 5;
+  if ((!v1 && !v2) || finger > 1) {
     Serial.println("Bad UART summary frame");
     return;
   }
@@ -162,7 +169,10 @@ static void handleSummaryPayload(const char *payload) {
   receivedSummary = true;
   lastSequence = (uint32_t)seq;
   pendingSummary = {(uint32_t)seq, (uint32_t)uptime, temp, ir, red,
-                    bpm10, spo2demo10, finger == 1};
+                    bpm10, spo2demo10, finger == 1,
+                    v2 ? (int)status : -1,
+                    v2 ? ratio1000 : -1L,
+                    v2 ? perfusion100 : -1L};
   hasSummary = true;
 }
 
@@ -212,9 +222,15 @@ static void readUart() {
   }
 }
 
+static const char *statusName(int status) {
+  static const char *const names[] = {"no_finger", "settling", "low_signal",
+                                      "motion", "saturated", "ok"};
+  return (status >= 0 && status <= 5) ? names[status] : nullptr;
+}
+
 static String buildSummaryJson(const SensorReading &r) {
   String body;
-  body.reserve(230);
+  body.reserve(320);
   body += "{\"device_id\":\"stm32-01\"";
   body += ",\"sequence\":" + String(r.seq);
   body += ",\"stm32_ms\":" + String(r.uptimeMs);
@@ -228,12 +244,20 @@ static String buildSummaryJson(const SensorReading &r) {
   body += (r.spo2Demo10 < 0) ? "null" : String(r.spo2Demo10 / 10.0f, 1);
   body += ",\"finger_detected\":";
   body += r.finger ? "true" : "false";
+  const char *status = statusName(r.status);
+  body += ",\"signal_status\":";
+  body += status ? String("\"") + status + "\"" : String("null");
+  body += ",\"ratio_r\":";
+  body += (r.ratio1000 < 0) ? "null" : String(r.ratio1000 / 1000.0f, 3);
+  body += ",\"perfusion_index\":";
+  body += (r.perfusion100 < 0) ? "null" : String(r.perfusion100 / 100.0f, 2);
   body += "}";
   return body;
 }
 
 // A bounded HTTP POST; returns HTTP response code (negative on transport error).
-static int httpPostJson(const String &path, const String &body) {
+// When response is non-null, a successful reply body is stored there.
+static int httpPostJson(const String &path, const String &body, String *response = nullptr) {
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(1200);
@@ -241,8 +265,33 @@ static int httpPostJson(const String &path, const String &body) {
   if (!http.begin(client, url)) return -1;
   http.addHeader("Content-Type", "application/json");
   int status = http.POST(body);
+  if (response && status >= 200 && status < 300) *response = http.getString();
   http.end();
   return status;
+}
+
+// Send a buzzer test command to the STM32: "@B,<ms>*<XOR checksum>\n".
+static void sendBuzzerCommand(long durationMs) {
+  if (durationMs < 1 || durationMs > 2000) return;
+  char payload[16];
+  snprintf(payload, sizeof(payload), "B,%ld", durationMs);
+  uint8_t checksum = 0U;
+  for (const char *p = payload; *p; ++p) checksum ^= (uint8_t)*p;
+  char frame[24];
+  int n = snprintf(frame, sizeof(frame), "@%s*%02X\n", payload, (unsigned)checksum);
+  if (n > 0 && (size_t)n < sizeof(frame)) {
+    Serial1.write((const uint8_t *)frame, (size_t)n);
+    Serial.printf("UART -> STM32 buzzer %ld ms\n", durationMs);
+  }
+}
+
+// The server piggybacks pending commands on the telemetry reply:
+// {"received":true,"sequence":N,"command":{"type":"buzzer","duration_ms":500}}
+static void handleServerCommand(const String &reply) {
+  const int at = reply.indexOf("\"duration_ms\":");
+  if (at < 0 || reply.indexOf("\"buzzer\"") < 0) return;
+  const long ms = strtol(reply.c_str() + at + 14, nullptr, 10);
+  sendBuzzerCommand(ms);
 }
 
 static void postSummary() {
@@ -251,8 +300,10 @@ static void postSummary() {
   if (lastSummaryTry != 0U && now - lastSummaryTry < 500U) return;
   lastSummaryTry = now;
   SensorReading sending = pendingSummary;
-  int status = httpPostJson("/api/telemetry", buildSummaryJson(sending));
+  String reply;
+  int status = httpPostJson("/api/telemetry", buildSummaryJson(sending), &reply);
   Serial.printf("POST seq=%lu status=%d\n", (unsigned long)sending.seq, status);
+  if (status >= 200 && status < 300) handleServerCommand(reply);
   if (status >= 200 && status < 300 && hasSummary && pendingSummary.seq == sending.seq)
     hasSummary = false;
 }

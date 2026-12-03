@@ -10,8 +10,25 @@ type Telemetry = {
   bpm: number | null;
   spo2_demo: number | null;
   finger_detected: boolean;
+  signal_status?: string | null;
+  ratio_r?: number | null;
+  perfusion_index?: number | null;
   received_at: string;
 };
+
+const SIGNAL_LABELS: Record<string, string> = {
+  no_finger: 'No finger',
+  settling: 'Settling…',
+  low_signal: 'Weak signal',
+  motion: 'Motion — hold still',
+  saturated: 'Saturated — press lighter',
+  ok: 'Signal OK',
+};
+
+function signalLabel(reading: Telemetry): string {
+  const label = reading.signal_status ? SIGNAL_LABELS[reading.signal_status] : undefined;
+  return label ?? (reading.finger_detected ? 'Finger detected' : 'No finger');
+}
 type WavePoint = { index: number; ir: number; red: number };
 type WaveformSnapshot = {
   device_id: string | null;
@@ -26,7 +43,8 @@ type WaveformMessage = {
   type: 'waveform'; device_id: string; sample_rate_hz: number;
   received_at: string; reset: boolean; points: WavePoint[];
 };
-type Incoming = SnapshotMessage | TelemetryMessage | WaveformMessage;
+type BuzzerMessage = { type: 'buzzer'; status: 'queued' | 'sent' | 'expired'; id: number };
+type Incoming = SnapshotMessage | TelemetryMessage | WaveformMessage | BuzzerMessage;
 type WaveViewPoint = { index: number; ir: number; red: number; irAC: number | null; redAC: number | null };
 type WaveSeries = { get: (p: WaveViewPoint) => number | null; color: string };
 type Status = 'connecting' | 'waiting' | 'live' | 'stale' | 'offline';
@@ -136,7 +154,7 @@ function updateStatus(): void {
   setText('spo2', format(current?.spo2_demo));
   setText('ir', integer(current?.ir));
   setText('red', integer(current?.red));
-  setText('fingerTag', current ? (current.finger_detected ? 'Finger detected' : 'No finger') : 'Unavailable');
+  setText('fingerTag', current ? signalLabel(current) : 'Unavailable');
   updateWaveStatus();
 }
 
@@ -212,6 +230,8 @@ function connect(): void {
         lastWaveReceivedAt = message.received_at;
         updateWaveHistory(message.points, message.reset);
         drawWaveCharts();
+      } else if (message.type === 'buzzer') {
+        onBuzzerMessage(message);
       }
       updateStatus();
     } catch (error) {
@@ -477,6 +497,54 @@ function drawCharts(): void {
   ], true);
   drawWaveCharts();
 }
+
+// ---- Manual buzzer test ----
+let buzzerRequestId: number | null = null;
+let buzzerResetTimer: number | null = null;
+
+function setBuzzerUi(text: string, busy: boolean): void {
+  setText('buzzerStatus', text);
+  (el('buzzerButton') as HTMLButtonElement).disabled = busy;
+}
+
+function resetBuzzerUiLater(): void {
+  if (buzzerResetTimer != null) clearTimeout(buzzerResetTimer);
+  buzzerResetTimer = window.setTimeout(() => {
+    buzzerRequestId = null;
+    setBuzzerUi('Sends a 0.5 s beep', false);
+  }, 4000);
+}
+
+function onBuzzerMessage(message: BuzzerMessage): void {
+  if (buzzerRequestId == null || message.id !== buzzerRequestId) return;
+  if (message.status === 'sent') {
+    setBuzzerUi('Sent to device — listen for the beep', true);
+    resetBuzzerUiLater();
+  } else if (message.status === 'expired') {
+    setBuzzerUi('Device did not pick it up (offline?)', false);
+    resetBuzzerUiLater();
+  }
+}
+
+async function requestBuzzer(): Promise<void> {
+  setBuzzerUi('Queued, waiting for the device…', true);
+  try {
+    const res = await fetch('/api/buzzer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ duration_ms: 500 }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.json() as { id: number };
+    buzzerRequestId = body.id;
+  } catch (error) {
+    console.warn('Buzzer request failed:', error);
+    setBuzzerUi('Could not reach the server', false);
+    resetBuzzerUiLater();
+  }
+}
+
+el('buzzerButton').addEventListener('click', () => { void requestBuzzer(); });
 
 function tick(): void {
   setText('clock', new Date().toLocaleTimeString());

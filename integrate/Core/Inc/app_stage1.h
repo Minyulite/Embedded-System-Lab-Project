@@ -17,11 +17,17 @@ typedef struct {
     uint16_t bpm_x10;
     uint8_t spo2_demo_valid;   /* experimental; not a calibrated measurement */
     uint16_t spo2_demo_x10;
+    uint16_t ratio_x1000;      /* SpO2 ratio of ratios R, valid with spo2 */
+    uint16_t perfusion_x100;   /* IR perfusion index in % x100, 0 = unknown */
+    uint8_t signal_status;     /* PpgStatus from ppg_proc.h */
     uint8_t buzzer_on;
     uint32_t samples_received;
     uint32_t samples_rejected;
     uint32_t fifo_overflow_events;
+    uint32_t samples_lost;
     uint32_t i2c_errors;
+    uint32_t beats;
+    uint32_t rr_rejected;
 } AppStage1_Data;
 
 /* 100 Hz MAX30100 sample stream. Each item is one raw IR/RED pair.
@@ -51,5 +57,8 @@ void AppStage1_Loop(void);
 
 /* Snapshot for subsequent ESP32 UART integration. */
 void AppStage1_GetLatest(AppStage1_Data *out);
+
+/* Sound the buzzer for duration_ms (capped at 2000 ms). Manual test only. */
+void AppStage1_BuzzerPulse(uint16_t duration_ms);
 
 #endif  /* APP_STAGE1_H */
