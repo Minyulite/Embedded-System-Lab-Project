@@ -32,6 +32,7 @@ extern UART_HandleTypeDef huart2;
 
 #define PPG_FS_HZ                100U
 #define PPG_WINDOW              600U
+#define WAVE_RING_CAPACITY      256U
 #define PPG_LAG_MIN              40U    /* 150 beats/min */
 #define PPG_LAG_MAX              150U   /* 40 beats/min */
 #define PPG_FINGER_THRESHOLD     1000U  /* demo threshold based on your readings */
@@ -56,6 +57,12 @@ static float g_ir_residual[PPG_WINDOW];
 static float g_red_residual[PPG_WINDOW];
 static float g_ir_wave[PPG_WINDOW];
 static float g_red_wave[PPG_WINDOW];
+/* Separate transmission ring: keep unprocessed raw samples even when
+ * the finger is absent. This DOES NOT replace the BPM estimation window.
+ */
+static AppStage1_WaveSample g_wave_ring[WAVE_RING_CAPACITY];
+static uint32_t g_wave_written = 0U; /* monotonically increasing sample index */
+
 static uint16_t g_ppg_head = 0U;
 static uint16_t g_ppg_count = 0U;
 
@@ -266,6 +273,13 @@ static void PPG_Add(uint16_t ir, uint16_t red)
     g_data.ir_raw = ir;
     g_data.red_raw = red;
     g_data.samples_received++;
+
+    /* Save EVERY successfully-read sensor pair before any finger/quality
+     * rejection in the experimental pulse-estimation pipeline. */
+    g_wave_ring[g_wave_written % WAVE_RING_CAPACITY].ir = ir;
+    g_wave_ring[g_wave_written % WAVE_RING_CAPACITY].red = red;
+    g_wave_written++;
+
     if (ir < PPG_FINGER_THRESHOLD || red < PPG_FINGER_THRESHOLD ||
         ir > 65000U || red > 65000U) {
         g_data.finger_present = 0U;
@@ -471,6 +485,7 @@ uint8_t AppStage1_Init(void)
     memset(&g_data, 0, sizeof(g_data));
     g_ppg_head = 0U;
     g_ppg_count = 0U;
+    g_wave_written = 0U;
     OW_InitTiming();
     HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_RESET);
     if (!Max_Init()) { return 0U; }
@@ -499,4 +514,29 @@ void AppStage1_Loop(void)
 void AppStage1_GetLatest(AppStage1_Data *out)
 {
     if (out != NULL) { *out = g_data; }
+}
+
+uint16_t AppStage1_CopyWave(uint32_t *cursor,
+                            AppStage1_WaveSample *out,
+                            uint16_t capacity,
+                            uint32_t *overwritten)
+{
+    if (cursor == NULL || out == NULL || capacity == 0U) { return 0U; }
+    const uint32_t written = g_wave_written;
+    uint32_t pending = (uint32_t)(written - *cursor);
+    if (overwritten != NULL) { *overwritten = 0U; }
+
+    if (pending > WAVE_RING_CAPACITY) {
+        const uint32_t lost = pending - WAVE_RING_CAPACITY;
+        *cursor += lost;
+        if (overwritten != NULL) { *overwritten = lost; }
+        pending = WAVE_RING_CAPACITY;
+    }
+
+    uint16_t count = (pending < (uint32_t)capacity)
+                     ? (uint16_t)pending : capacity;
+    for (uint16_t i = 0U; i < count; ++i) {
+        out[i] = g_wave_ring[(*cursor + i) % WAVE_RING_CAPACITY];
+    }
+    return count;
 }

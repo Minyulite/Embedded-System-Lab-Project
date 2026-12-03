@@ -24,6 +24,25 @@ typedef struct {
     uint32_t i2c_errors;
 } AppStage1_Data;
 
+/* 100 Hz MAX30100 sample stream. Each item is one raw IR/RED pair.
+ * The 256-pair ring keeps recent readings until Stage 2 transmits them.
+ */
+typedef struct {
+    uint16_t ir;
+    uint16_t red;
+} AppStage1_WaveSample;
+
+/* Read at most capacity raw sample pairs starting from *cursor.
+ * If the ring overwrote unread samples, *cursor is advanced to the oldest
+ * available index and *overwritten is set to the number lost.
+ * Stage 2 must only COMMIT its cursor on successful UART transmission.
+ * Do not call from an interrupt: acquisition/consumption run in main loop.
+ */
+uint16_t AppStage1_CopyWave(uint32_t *cursor,
+                            AppStage1_WaveSample *out,
+                            uint16_t capacity,
+                            uint32_t *overwritten);
+
 /* Return 1 when the MAX30100 was detected and configured, else 0. */
 uint8_t AppStage1_Init(void);
 

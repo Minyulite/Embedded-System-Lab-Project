@@ -12,15 +12,33 @@ type Telemetry = {
   finger_detected: boolean;
   received_at: string;
 };
-type SnapshotMessage = { type: 'snapshot'; latest: Telemetry | null; history: Telemetry[] };
+type WavePoint = { index: number; ir: number; red: number };
+type WaveformSnapshot = {
+  device_id: string | null;
+  sample_rate_hz: number;
+  last_received_at: string | null;
+  points: WavePoint[];
+};
+type SnapshotMessage = { type: 'snapshot'; latest: Telemetry | null; history: Telemetry[];
+                         waveform?: WaveformSnapshot };
 type TelemetryMessage = { type: 'telemetry'; data: Telemetry };
-type Incoming = SnapshotMessage | TelemetryMessage;
+type WaveformMessage = {
+  type: 'waveform'; device_id: string; sample_rate_hz: number;
+  received_at: string; reset: boolean; points: WavePoint[];
+};
+type Incoming = SnapshotMessage | TelemetryMessage | WaveformMessage;
+type WaveViewPoint = { index: number; ir: number; red: number; irAC: number | null; redAC: number | null };
+type WaveSeries = { get: (p: WaveViewPoint) => number | null; color: string };
 type Status = 'connecting' | 'waiting' | 'live' | 'stale' | 'offline';
 type PlotSeries = { get: (reading: Telemetry) => number | null; color: string };
 
 const STALE_MS = 5000;
 const MAX_HISTORY = 300;
 const CHART_WINDOW_MS = 120000;
+const WAVE_WINDOW_SAMPLES = 500;   // 5 sec at nominal 100 Hz
+const MAX_WAVE_HISTORY = 1200;     // preserve filter warmup before plot
+const BASELINE_ALPHA = 0.01;       // EMA DC tracking at 100 Hz (visualization only)
+const FINGER_THRESHOLD = 1000;
 const el = (id: string): HTMLElement => {
   const element = document.getElementById(id);
   if (!element) throw new Error(`Missing element: ${id}`);
@@ -34,6 +52,9 @@ const canvas = (id: string): HTMLCanvasElement => {
 
 let history: Telemetry[] = [];
 let latest: Telemetry | null = null;
+let waveHistory: WavePoint[] = [];
+let lastWaveReceivedAt: string | null = null;
+let waveRate = 100;
 let socket: WebSocket | null = null;
 let reconnectDelay = 1000;
 let reconnectTimer: number | null = null;
@@ -116,6 +137,30 @@ function updateStatus(): void {
   setText('ir', integer(current?.ir));
   setText('red', integer(current?.red));
   setText('fingerTag', current ? (current.finger_detected ? 'Finger detected' : 'No finger') : 'Unavailable');
+  updateWaveStatus();
+}
+
+function updateWaveStatus(): void {
+  const age = lastWaveReceivedAt ? Date.now() - Date.parse(lastWaveReceivedAt) : Number.POSITIVE_INFINITY;
+  const connected = socket?.readyState === WebSocket.OPEN;
+  const streaming = connected && age >= -3000 && age < STALE_MS;
+  setText('waveStreamStatus', streaming
+    ? `Streaming · ${waveRate} Hz nominal`
+    : !lastWaveReceivedAt ? 'Waiting for waveform packets' : 'Waveform stream stale');
+  setText('waveStreamAge', lastWaveReceivedAt ? ageText(lastWaveReceivedAt) : 'No packets yet');
+  const dot = el('waveDot');
+  dot.className = `status-dot ${streaming ? 'live' : !connected ? 'offline' : 'stale'}`;
+}
+
+function updateWaveHistory(points: WavePoint[], reset: boolean): void {
+  if (reset) waveHistory = [];
+  for (const point of points) {
+    if (!Number.isSafeInteger(point.index) || point.index < 0) continue;
+    if (!Number.isInteger(point.ir) || !Number.isInteger(point.red)) continue;
+    if (waveHistory.length && point.index <= waveHistory[waveHistory.length - 1].index) continue;
+    waveHistory.push(point);
+  }
+  if (waveHistory.length > MAX_WAVE_HISTORY) waveHistory = waveHistory.slice(-MAX_WAVE_HISTORY);
 }
 
 function updateHistory(reading: Telemetry): void {
@@ -151,11 +196,22 @@ function connect(): void {
       if (message.type === 'snapshot') {
         history = Array.isArray(message.history) ? message.history.slice(-MAX_HISTORY) : [];
         latest = message.latest;
+        waveHistory = [];
+        if (message.waveform) {
+          updateWaveHistory(message.waveform.points ?? [], true);
+          lastWaveReceivedAt = message.waveform.last_received_at;
+          waveRate = message.waveform.sample_rate_hz;
+        }
         drawCharts();
       } else if (message.type === 'telemetry') {
         latest = message.data;
         updateHistory(message.data);
         drawCharts();
+      } else if (message.type === 'waveform') {
+        waveRate = message.sample_rate_hz;
+        lastWaveReceivedAt = message.received_at;
+        updateWaveHistory(message.points, message.reset);
+        drawWaveCharts();
       }
       updateStatus();
     } catch (error) {
@@ -289,6 +345,129 @@ function drawLineChart(id: string, emptyId: string, series: PlotSeries[], normal
   }
 }
 
+/* Estimate a slowly varying DC baseline from EACH raw sample. Keep the
+ * original samples unchanged; the AC display is raw-minus-EMA-DC, not the
+ * same filter as the STM32's experimental BPM algorithm.
+ * Warm up from more history than shown, then plot only the latest 5 seconds.
+ */
+function buildWaveView(): WaveViewPoint[] {
+  let dcIR: number | null = null;
+  let dcRed: number | null = null;
+  let previousIndex: number | null = null;
+  const view: WaveViewPoint[] = [];
+  for (const raw of waveHistory) {
+    const validFinger = raw.ir >= FINGER_THRESHOLD && raw.red >= FINGER_THRESHOLD &&
+                        raw.ir < 65000 && raw.red < 65000;
+    if (!validFinger || (previousIndex !== null && raw.index !== previousIndex + 1)) {
+      dcIR = null;
+      dcRed = null;
+    }
+    let irAC: number | null = null;
+    let redAC: number | null = null;
+    if (validFinger) {
+      if (dcIR === null || dcRed === null) {
+        dcIR = raw.ir;
+        dcRed = raw.red;
+      }
+      irAC = raw.ir - dcIR;
+      redAC = raw.red - dcRed;
+      dcIR += BASELINE_ALPHA * irAC;
+      dcRed += BASELINE_ALPHA * redAC;
+    }
+    view.push({ ...raw, irAC, redAC });
+    previousIndex = raw.index;
+  }
+  return view;
+}
+
+function drawWaveChart(id: string, emptyId: string, all: WaveViewPoint[], series: WaveSeries[]): void {
+  const target = canvas(id);
+  const ctx = target.getContext('2d');
+  if (!ctx) return;
+  const rect = target.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  target.width = Math.round(rect.width * dpr);
+  target.height = Math.round(rect.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const w = rect.width;
+  const h = rect.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const endIndex = all.at(-1)?.index ?? 0;
+  const firstIndex = endIndex - WAVE_WINDOW_SAMPLES;
+  const rows = all.filter((p) => p.index >= firstIndex);
+  const available = series.some((seriesItem) => rows.some((p) => seriesItem.get(p) !== null));
+  el(emptyId).hidden = available;
+  if (!available) return;
+
+  const left = 16;
+  const top = 9;
+  const right = 10;
+  const bottom = 25;
+  const plotW = w - left - right;
+  const plotH = h - top - bottom;
+  if (plotW < 20 || plotH < 20) return;
+  const ranges = series.map((item) => {
+    const vals = rows.map(item.get).filter((v): v is number => v != null && Number.isFinite(v));
+    if (vals.length === 0) return null;
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const p = Math.max(5, (max - min) * .2);
+    return { min: min - p, max: max + p };
+  });
+  const x = (index: number) => left + (index - firstIndex) / WAVE_WINDOW_SAMPLES * plotW;
+  const y = (v: number, range: { min: number; max: number }) =>
+    top + (1 - (v - range.min) / (range.max - range.min)) * plotH;
+
+  for (let i = 0; i <= 4; ++i) {
+    const yy = top + i * plotH / 4;
+    ctx.strokeStyle = '#29394f';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(w - right, yy); ctx.stroke();
+  }
+  ctx.font = '11px ui-sans-serif, system-ui';
+  ctx.fillStyle = '#91a6bf';
+  ctx.textAlign = 'left'; ctx.fillText('−5s', left, h - 6);
+  ctx.textAlign = 'center'; ctx.fillText('−2.5s', left + plotW / 2, h - 6);
+  ctx.textAlign = 'right'; ctx.fillText('Now', w - right, h - 6);
+
+  series.forEach((item, seriesIndex) => {
+    const range = ranges[seriesIndex];
+    if (!range) return;
+    ctx.strokeStyle = item.color;
+    ctx.lineWidth = 1.7;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    let prev: number | null = null;
+    for (const p of rows) {
+      const value = item.get(p);
+      if (value == null || !Number.isFinite(value)) {
+        prev = null;
+        continue;
+      }
+      if (prev === null || p.index !== prev + 1) ctx.moveTo(x(p.index), y(value, range));
+      else ctx.lineTo(x(p.index), y(value, range));
+      prev = p.index;
+    }
+    ctx.stroke();
+  });
+}
+
+function drawWaveCharts(): void {
+  const view = buildWaveView();
+  drawWaveChart('rawWaveChart', 'rawWaveEmpty', view, [
+    { get: (p) => p.ir, color: COLORS.amber },
+    { get: (p) => p.red, color: COLORS.pink },
+  ]);
+  drawWaveChart('acWaveChart', 'acWaveEmpty', view, [
+    { get: (p) => p.irAC, color: COLORS.amber },
+    { get: (p) => p.redAC, color: COLORS.pink },
+  ]);
+  setText('waveSamples', `${view.length.toLocaleString()} received in browser buffer`);
+}
+
 function drawCharts(): void {
   drawLineChart('tempChart', 'tempEmpty', [{ get: (r) => r.temperature_c, color: COLORS.teal }]);
   drawLineChart('bpmChart', 'bpmEmpty', [{ get: (r) => r.bpm, color: COLORS.violet }]);
@@ -296,6 +475,7 @@ function drawCharts(): void {
     { get: (r) => r.finger_detected ? r.ir : null, color: COLORS.amber },
     { get: (r) => r.finger_detected ? r.red : null, color: COLORS.pink },
   ], true);
+  drawWaveCharts();
 }
 
 function tick(): void {
@@ -304,7 +484,7 @@ function tick(): void {
 }
 
 const observer = new ResizeObserver(() => drawCharts());
-for (const id of ['tempChart', 'bpmChart', 'opticalChart']) observer.observe(canvas(id));
+for (const id of ['tempChart', 'bpmChart', 'opticalChart', 'rawWaveChart', 'acWaveChart']) observer.observe(canvas(id));
 setInterval(tick, 1000);
 tick();
 connect();

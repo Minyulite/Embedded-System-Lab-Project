@@ -3,3 +3,13 @@
 @media(max-width:1300px){.sidebar{width:207px;flex-basis:207px}.main-content{width:calc(100% - 207px);padding:0 26px 25px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.metric-card{min-height:175px}}
 @media(max-width:850px){.sidebar{display:none}.main-content{width:100%;padding:0 22px 25px}.topbar{height:65px}.heading-row{align-items:start}.chart-grid{grid-template-columns:1fr}.wide-panel{grid-column:auto}}
 @media(max-width:570px){.main-content{padding:0 14px 24px}.topbar-time{display:none}.intro{padding-top:24px}.heading-row{display:block}.updated-card{margin-top:16px;max-width:220px}.metrics{gap:10px}.metric-card{padding:13px 13px 12px;min-height:156px}.metric-header{font-size:10px}.metric-value{font-size:31px;margin:18px 0}.metric-value .unit{font-size:11px}.metric-bottom{font-size:9px}.optical-readings{margin-top:21px;gap:6px}.optical-readings strong{font-size:19px}.health-banner{padding:12px}.panel{padding:16px 13px 12px}.panel h2{font-size:15px}.panel-overline{font-size:8px}.legend,.legend-group{font-size:9px}.chart-foot,.page-footer{font-size:9px}.page-footer{display:block}.page-footer span{display:block;margin-bottom:8px}}
+
+/* Stage 5 optical waveform panels */
+.wave-heading{display:flex;justify-content:space-between;align-items:end;gap:18px;margin-top:36px;padding-bottom:17px;border-bottom:1px solid #26364b}
+.wave-heading h2{font-size:clamp(23px,2.7vw,31px);letter-spacing:-1px;margin:10px 0 0}
+.wave-heading .subtitle{max-width:760px}
+.wave-info{display:flex;align-items:center;gap:9px;border:1px solid var(--border);border-radius:9px;padding:10px 13px;white-space:nowrap}
+.wave-info strong{font-size:11px;color:#cad8e9}.wave-info small{font-size:10px;color:var(--muted)}
+.waveform-grid{margin-top:17px}.wave-plot{height:230px}
+@media(max-width:800px){.wave-heading{align-items:start;flex-direction:column}.wave-info{max-width:100%;white-space:normal}}
+@media(max-width:550px){.wave-info{flex-wrap:wrap}.wave-plot{height:180px}.waveform-grid .panel-head{flex-wrap:wrap}}

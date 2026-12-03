@@ -9,20 +9,78 @@
 extern UART_HandleTypeDef huart1;
 
 #define UART_TELEMETRY_PERIOD_MS 1000U
+#define WAVE_UART_PERIOD_MS       100U
+#define WAVE_PACKET_SAMPLES      10U
 #define TEMP_INVALID_MILLIC     (-999999L)
 
 static uint32_t s_last_tx_ms;
 static uint32_t s_sequence;
+static uint32_t s_last_wave_tx_ms;
+static uint32_t s_wave_cursor;
+static uint32_t s_wave_overwritten_total;
 
 void AppStage2_Init(void)
 {
     s_last_tx_ms = HAL_GetTick();
     s_sequence = 0U;
+    s_last_wave_tx_ms = s_last_tx_ms;
+    s_wave_cursor = 0U;
+    s_wave_overwritten_total = 0U;
 }
+
+/* Stage 5 UART frame (same '@...*XX\n' XOR envelope as Stage 2):
+ * @W,<first_sample_index>,<count>,<ir0>,<red0>,...,<irN>,<redN>*XX\n
+ * Samples are captured at the MAX30100's nominal 100 Hz rate.
+ * A packet contains up to 10 pairs and is transmitted every ~100ms.
+ */
+static void Wave_Transmit(void)
+{
+    AppStage1_WaveSample samples[WAVE_PACKET_SAMPLES];
+    uint32_t cursor = s_wave_cursor;
+    uint32_t overwritten = 0U;
+    uint16_t n = AppStage1_CopyWave(&cursor, samples,
+                                    WAVE_PACKET_SAMPLES, &overwritten);
+    if (n == 0U) { return; }
+
+    char payload[192];
+    int used = snprintf(payload, sizeof(payload), "W,%lu,%u",
+                        (unsigned long)cursor, (unsigned)n);
+    if (used <= 0 || (size_t)used >= sizeof(payload)) { return; }
+    for (uint16_t i = 0U; i < n; ++i) {
+        int added = snprintf(payload + used, sizeof(payload) - (size_t)used,
+                             ",%u,%u", (unsigned)samples[i].ir,
+                             (unsigned)samples[i].red);
+        if (added <= 0 || (size_t)added >= sizeof(payload) - (size_t)used) {
+            return;
+        }
+        used += added;
+    }
+    uint8_t checksum = 0U;
+    for (int i = 0; i < used; ++i) { checksum ^= (uint8_t)payload[i]; }
+
+    char frame[208];
+    int frame_len = snprintf(frame, sizeof(frame), "@%s*%02X\n",
+                             payload, (unsigned)checksum);
+    if (frame_len <= 0 || (size_t)frame_len >= sizeof(frame)) { return; }
+
+    if (HAL_UART_Transmit(&huart1, (uint8_t *)frame,
+                          (uint16_t)frame_len, 40U) == HAL_OK) {
+        s_wave_cursor = cursor + n;
+        s_wave_overwritten_total += overwritten;
+    }
+}
+
 
 void AppStage2_Loop(void)
 {
     const uint32_t now = HAL_GetTick();
+    /* Frequent raw waveform packets are independent of 1 Hz telemetry. */
+    if ((uint32_t)(now - s_last_wave_tx_ms) >= WAVE_UART_PERIOD_MS) {
+        /* Preserve the 100 ms schedule instead of accumulating jitter. */
+        s_last_wave_tx_ms += WAVE_UART_PERIOD_MS;
+        Wave_Transmit();
+    }
+
     if ((uint32_t)(now - s_last_tx_ms) < UART_TELEMETRY_PERIOD_MS) {
         return;
     }
