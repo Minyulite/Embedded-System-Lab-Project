@@ -17,11 +17,17 @@ typedef struct {
     uint16_t bpm_x10;
     uint8_t spo2_demo_valid;   /* experimental; not a calibrated measurement */
     uint16_t spo2_demo_x10;
+    uint16_t ratio_x1000;      /* SpO2 ratio of ratios R, valid with spo2 */
+    uint16_t perfusion_x100;   /* IR perfusion index in % x100, 0 = unknown */
+    uint8_t signal_status;     /* PpgStatus from ppg_proc.h */
     uint8_t buzzer_on;
     uint32_t samples_received;
     uint32_t samples_rejected;
     uint32_t fifo_overflow_events;
+    uint32_t samples_lost;
     uint32_t i2c_errors;
+    uint32_t beats;
+    uint32_t rr_rejected;
 } AppStage1_Data;
 
 /* Return 1 when the MAX30100 was detected and configured, else 0. */

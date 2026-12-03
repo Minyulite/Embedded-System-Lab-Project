@@ -45,6 +45,9 @@ struct SensorReading {
   long bpm10;
   long spo2Demo10;
   bool finger;
+  int status;        // -1 = not sent (version 1 frame)
+  long ratio1000;    // -1 = invalid
+  long perfusion100; // -1 = invalid
 };
 
 struct WaveSample {
@@ -144,14 +147,18 @@ static void handleWavePayload(char *payload) {
 }
 
 static void handleSummaryPayload(const char *payload) {
-  unsigned int version = 0, ir = 0, red = 0, finger = 0;
+  // Version 1: 9 fields. Version 2 adds status, ratio_x1000, perfusion_x100.
+  unsigned int version = 0, ir = 0, red = 0, finger = 0, status = 0;
   unsigned long seq = 0, uptime = 0;
-  long temp = 0, bpm10 = 0, spo2demo10 = 0;
+  long temp = 0, bpm10 = 0, spo2demo10 = 0, ratio1000 = -1, perfusion100 = -1;
   char extra = '\0';
-  int fields = sscanf(payload, "%u,%lu,%lu,%ld,%u,%u,%ld,%ld,%u%c",
+  int fields = sscanf(payload, "%u,%lu,%lu,%ld,%u,%u,%ld,%ld,%u,%u,%ld,%ld%c",
                       &version, &seq, &uptime, &temp, &ir, &red,
-                      &bpm10, &spo2demo10, &finger, &extra);
-  if (fields != 9 || version != 1 || finger > 1) {
+                      &bpm10, &spo2demo10, &finger, &status, &ratio1000,
+                      &perfusion100, &extra);
+  const bool v1 = version == 1 && fields == 9;
+  const bool v2 = version == 2 && fields == 12 && status <= 5;
+  if ((!v1 && !v2) || finger > 1) {
     Serial.println("Bad UART summary frame");
     return;
   }
@@ -162,7 +169,10 @@ static void handleSummaryPayload(const char *payload) {
   receivedSummary = true;
   lastSequence = (uint32_t)seq;
   pendingSummary = {(uint32_t)seq, (uint32_t)uptime, temp, ir, red,
-                    bpm10, spo2demo10, finger == 1};
+                    bpm10, spo2demo10, finger == 1,
+                    v2 ? (int)status : -1,
+                    v2 ? ratio1000 : -1L,
+                    v2 ? perfusion100 : -1L};
   hasSummary = true;
 }
 
@@ -212,9 +222,15 @@ static void readUart() {
   }
 }
 
+static const char *statusName(int status) {
+  static const char *const names[] = {"no_finger", "settling", "low_signal",
+                                      "motion", "saturated", "ok"};
+  return (status >= 0 && status <= 5) ? names[status] : nullptr;
+}
+
 static String buildSummaryJson(const SensorReading &r) {
   String body;
-  body.reserve(230);
+  body.reserve(320);
   body += "{\"device_id\":\"stm32-01\"";
   body += ",\"sequence\":" + String(r.seq);
   body += ",\"stm32_ms\":" + String(r.uptimeMs);
@@ -228,6 +244,13 @@ static String buildSummaryJson(const SensorReading &r) {
   body += (r.spo2Demo10 < 0) ? "null" : String(r.spo2Demo10 / 10.0f, 1);
   body += ",\"finger_detected\":";
   body += r.finger ? "true" : "false";
+  const char *status = statusName(r.status);
+  body += ",\"signal_status\":";
+  body += status ? String("\"") + status + "\"" : String("null");
+  body += ",\"ratio_r\":";
+  body += (r.ratio1000 < 0) ? "null" : String(r.ratio1000 / 1000.0f, 3);
+  body += ",\"perfusion_index\":";
+  body += (r.perfusion100 < 0) ? "null" : String(r.perfusion100 / 100.0f, 2);
   body += "}";
   return body;
 }

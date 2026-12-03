@@ -14,7 +14,14 @@ type Telemetry = {
   bpm: number | null;
   spo2_demo: number | null;
   finger_detected: boolean;
+  // Added by STM32 frame version 2; absent when an older uploader sends.
+  signal_status?: SignalStatus | null;
+  ratio_r?: number | null;
+  perfusion_index?: number | null;
 };
+
+const SIGNAL_STATUSES = ['no_finger', 'settling', 'low_signal', 'motion', 'saturated', 'ok'] as const;
+type SignalStatus = (typeof SIGNAL_STATUSES)[number];
 
 type ReceivedTelemetry = Telemetry & { received_at: string };
 
@@ -33,6 +40,10 @@ const isFiniteNumber = (x: unknown): x is number =>
   typeof x === 'number' && Number.isFinite(x);
 const isOptionalNumber = (x: unknown): x is number | null =>
   x === null || isFiniteNumber(x);
+// For fields that older uploaders omit entirely.
+const isAbsentOrNumber = (x: unknown): boolean => x === undefined || isOptionalNumber(x);
+const isAbsentOrStatus = (x: unknown): boolean =>
+  x === undefined || x === null || (typeof x === 'string' && (SIGNAL_STATUSES as readonly string[]).includes(x));
 
 // Keep the original Stage 3 payload and its validation rules.
 function isTelemetry(value: unknown): value is Telemetry {
@@ -48,7 +59,10 @@ function isTelemetry(value: unknown): value is Telemetry {
     isFiniteNumber(x.red) && x.red >= 0 && x.red <= 65535 &&
     isOptionalNumber(x.bpm) &&
     isOptionalNumber(x.spo2_demo) &&
-    typeof x.finger_detected === 'boolean'
+    typeof x.finger_detected === 'boolean' &&
+    isAbsentOrStatus(x.signal_status) &&
+    isAbsentOrNumber(x.ratio_r) &&
+    isAbsentOrNumber(x.perfusion_index)
   );
 }
 
@@ -78,7 +92,23 @@ app.post('/api/telemetry', (req, res) => {
     return;
   }
 
-  latest = { ...req.body, received_at: new Date().toISOString() };
+  // Copy known fields only, so unexpected keys are not stored or broadcast.
+  const body = req.body as Telemetry;
+  latest = {
+    device_id: body.device_id,
+    sequence: body.sequence,
+    stm32_ms: body.stm32_ms,
+    temperature_c: body.temperature_c,
+    ir: body.ir,
+    red: body.red,
+    bpm: body.bpm,
+    spo2_demo: body.spo2_demo,
+    finger_detected: body.finger_detected,
+    signal_status: body.signal_status ?? null,
+    ratio_r: body.ratio_r ?? null,
+    perfusion_index: body.perfusion_index ?? null,
+    received_at: new Date().toISOString(),
+  };
   history.push(latest);
   if (history.length > HISTORY_LIMIT) history.shift();
 
@@ -88,7 +118,9 @@ app.post('/api/telemetry', (req, res) => {
 
   console.log(`seq=${latest.sequence} temp=${latest.temperature_c ?? 'NA'}C ` +
     `IR=${latest.ir} RED=${latest.red} BPM=${latest.bpm ?? 'NA'} ` +
-    `SpO2_demo=${latest.spo2_demo ?? 'NA'} finger=${latest.finger_detected} ` +
+    `SpO2_demo=${latest.spo2_demo ?? 'NA'} R=${latest.ratio_r ?? 'NA'} ` +
+    `PI=${latest.perfusion_index ?? 'NA'} status=${latest.signal_status ?? 'NA'} ` +
+    `finger=${latest.finger_detected} ` +
     `clients=${wss.clients.size}`);
 });
 

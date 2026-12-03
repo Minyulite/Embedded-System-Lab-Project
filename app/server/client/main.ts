@@ -10,8 +10,25 @@ type Telemetry = {
   bpm: number | null;
   spo2_demo: number | null;
   finger_detected: boolean;
+  signal_status?: string | null;
+  ratio_r?: number | null;
+  perfusion_index?: number | null;
   received_at: string;
 };
+
+const SIGNAL_LABELS: Record<string, string> = {
+  no_finger: 'No finger',
+  settling: 'Settling…',
+  low_signal: 'Weak signal',
+  motion: 'Motion — hold still',
+  saturated: 'Saturated — press lighter',
+  ok: 'Signal OK',
+};
+
+function signalLabel(reading: Telemetry): string {
+  const label = reading.signal_status ? SIGNAL_LABELS[reading.signal_status] : undefined;
+  return label ?? (reading.finger_detected ? 'Finger detected' : 'No finger');
+}
 type SnapshotMessage = { type: 'snapshot'; latest: Telemetry | null; history: Telemetry[] };
 type TelemetryMessage = { type: 'telemetry'; data: Telemetry };
 type Incoming = SnapshotMessage | TelemetryMessage;
@@ -115,7 +132,7 @@ function updateStatus(): void {
   setText('spo2', format(current?.spo2_demo));
   setText('ir', integer(current?.ir));
   setText('red', integer(current?.red));
-  setText('fingerTag', current ? (current.finger_detected ? 'Finger detected' : 'No finger') : 'Unavailable');
+  setText('fingerTag', current ? signalLabel(current) : 'Unavailable');
 }
 
 function updateHistory(reading: Telemetry): void {
