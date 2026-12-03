@@ -31,7 +31,8 @@ function signalLabel(reading: Telemetry): string {
 }
 type SnapshotMessage = { type: 'snapshot'; latest: Telemetry | null; history: Telemetry[] };
 type TelemetryMessage = { type: 'telemetry'; data: Telemetry };
-type Incoming = SnapshotMessage | TelemetryMessage;
+type BuzzerMessage = { type: 'buzzer'; status: 'queued' | 'sent' | 'expired'; id: number };
+type Incoming = SnapshotMessage | TelemetryMessage | BuzzerMessage;
 type Status = 'connecting' | 'waiting' | 'live' | 'stale' | 'offline';
 type PlotSeries = { get: (reading: Telemetry) => number | null; color: string };
 
@@ -173,6 +174,8 @@ function connect(): void {
         latest = message.data;
         updateHistory(message.data);
         drawCharts();
+      } else if (message.type === 'buzzer') {
+        onBuzzerMessage(message);
       }
       updateStatus();
     } catch (error) {
@@ -314,6 +317,54 @@ function drawCharts(): void {
     { get: (r) => r.finger_detected ? r.red : null, color: COLORS.pink },
   ], true);
 }
+
+// ---- Manual buzzer test ----
+let buzzerRequestId: number | null = null;
+let buzzerResetTimer: number | null = null;
+
+function setBuzzerUi(text: string, busy: boolean): void {
+  setText('buzzerStatus', text);
+  (el('buzzerButton') as HTMLButtonElement).disabled = busy;
+}
+
+function resetBuzzerUiLater(): void {
+  if (buzzerResetTimer != null) clearTimeout(buzzerResetTimer);
+  buzzerResetTimer = window.setTimeout(() => {
+    buzzerRequestId = null;
+    setBuzzerUi('Sends a 0.5 s beep', false);
+  }, 4000);
+}
+
+function onBuzzerMessage(message: BuzzerMessage): void {
+  if (buzzerRequestId == null || message.id !== buzzerRequestId) return;
+  if (message.status === 'sent') {
+    setBuzzerUi('Sent to device — listen for the beep', true);
+    resetBuzzerUiLater();
+  } else if (message.status === 'expired') {
+    setBuzzerUi('Device did not pick it up (offline?)', false);
+    resetBuzzerUiLater();
+  }
+}
+
+async function requestBuzzer(): Promise<void> {
+  setBuzzerUi('Queued, waiting for the device…', true);
+  try {
+    const res = await fetch('/api/buzzer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ duration_ms: 500 }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.json() as { id: number };
+    buzzerRequestId = body.id;
+  } catch (error) {
+    console.warn('Buzzer request failed:', error);
+    setBuzzerUi('Could not reach the server', false);
+    resetBuzzerUiLater();
+  }
+}
+
+el('buzzerButton').addEventListener('click', () => { void requestBuzzer(); });
 
 function tick(): void {
   setText('clock', new Date().toLocaleTimeString());

@@ -14,14 +14,122 @@ extern UART_HandleTypeDef huart1;
 static uint32_t s_last_tx_ms;
 static uint32_t s_sequence;
 
+/* ---------------- Commands from the ESP32 (USART1 RX, PA10) ----------------
+ * Frame: "@B,<duration_ms>*<XOR checksum hex>\n", same checksum as the
+ * telemetry frames. Bytes are collected by the RXNE interrupt into a small
+ * ring buffer and parsed in the main loop, so blocking HAL_UART_Transmit
+ * calls elsewhere cannot cause overruns.
+ */
+#define RX_RING_SIZE   64U              /* power of two */
+#define RX_LINE_MAX    32U
+
+static volatile uint8_t s_rx_ring[RX_RING_SIZE];
+static volatile uint8_t s_rx_head;      /* written by the ISR */
+static volatile uint8_t s_rx_tail;      /* read by the main loop */
+static char s_rx_line[RX_LINE_MAX];
+static uint8_t s_rx_len;
+static uint8_t s_rx_discard;
+
+/* Called from USART1_IRQHandler (stm32f4xx_it.c). */
+void AppStage2_UartRxIrq(void)
+{
+    const uint32_t sr = USART1->SR;
+    if ((sr & (USART_SR_RXNE | USART_SR_ORE | USART_SR_NE | USART_SR_FE)) == 0U) {
+        return;
+    }
+    /* Reading DR after SR also clears ORE/NE/FE. */
+    const uint8_t byte = (uint8_t)(USART1->DR & 0xFFU);
+    if ((sr & (USART_SR_NE | USART_SR_FE)) != 0U) { return; }
+    const uint8_t next = (uint8_t)((s_rx_head + 1U) & (RX_RING_SIZE - 1U));
+    if (next != s_rx_tail) {
+        s_rx_ring[s_rx_head] = byte;
+        s_rx_head = next;
+    }
+}
+
+static int HexNibble(char c)
+{
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+    if (c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+    return -1;
+}
+
+static void HandleCommandLine(const char *line, uint8_t len)
+{
+    /* Minimum "@B,1*00" */
+    if (len < 7U || line[0] != '@' || line[len - 3U] != '*') { return; }
+    const int hi = HexNibble(line[len - 2U]);
+    const int lo = HexNibble(line[len - 1U]);
+    if (hi < 0 || lo < 0) { return; }
+    uint8_t checksum = 0U;
+    for (uint8_t i = 1U; i < (uint8_t)(len - 3U); ++i) { checksum ^= (uint8_t)line[i]; }
+    if (checksum != (uint8_t)((hi << 4) | lo)) { return; }
+
+    if (line[1] == 'B' && line[2] == ',') {
+        uint32_t ms = 0U;
+        uint8_t digits = 0U;
+        for (uint8_t i = 3U; i < (uint8_t)(len - 3U); ++i) {
+            if (line[i] < '0' || line[i] > '9' || digits >= 5U) { return; }
+            ms = ms * 10U + (uint32_t)(line[i] - '0');
+            digits++;
+        }
+        if (digits == 0U || ms > 0xFFFFU) { return; }
+        AppStage1_BuzzerPulse((uint16_t)ms);
+    }
+}
+
+static void PollCommands(void)
+{
+    while (s_rx_tail != s_rx_head) {
+        const char c = (char)s_rx_ring[s_rx_tail];
+        s_rx_tail = (uint8_t)((s_rx_tail + 1U) & (RX_RING_SIZE - 1U));
+        if (c == '\r') { continue; }
+        if (c == '\n') {
+            if (!s_rx_discard && s_rx_len > 0U) { HandleCommandLine(s_rx_line, s_rx_len); }
+            s_rx_len = 0U;
+            s_rx_discard = 0U;
+        } else if (c == '@') {
+            /* A new frame always restarts the line (recovers from noise). */
+            s_rx_line[0] = c;
+            s_rx_len = 1U;
+            s_rx_discard = 0U;
+        } else if (!s_rx_discard) {
+            if (s_rx_len < RX_LINE_MAX) { s_rx_line[s_rx_len++] = c; }
+            else { s_rx_discard = 1U; }
+        }
+    }
+}
+
 void AppStage2_Init(void)
 {
     s_last_tx_ms = HAL_GetTick();
     s_sequence = 0U;
+
+    /* Pull-up on PA10 so an unconnected RX wire idles high instead of
+     * floating and producing noise bytes. */
+    GPIO_InitTypeDef gpio = {0};
+    gpio.Pin = GPIO_PIN_10;
+    gpio.Mode = GPIO_MODE_AF_PP;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    gpio.Alternate = GPIO_AF7_USART1;
+    HAL_GPIO_Init(GPIOA, &gpio);
+
+    s_rx_head = s_rx_tail = 0U;
+    s_rx_len = 0U;
+    s_rx_discard = 0U;
+    (void)USART1->SR;
+    (void)USART1->DR;
+    __HAL_UART_ENABLE_IT(&huart1, UART_IT_RXNE);
+    HAL_NVIC_SetPriority(USART1_IRQn, 5U, 0U);
+    HAL_NVIC_EnableIRQ(USART1_IRQn);
 }
 
 void AppStage2_Loop(void)
 {
+    PollCommands();
+
     const uint32_t now = HAL_GetTick();
     if ((uint32_t)(now - s_last_tx_ms) < UART_TELEMETRY_PERIOD_MS) {
         return;

@@ -112,9 +112,19 @@ app.post('/api/telemetry', (req, res) => {
   history.push(latest);
   if (history.length > HISTORY_LIMIT) history.shift();
 
-  // Keep Stage 3's response shape for the existing ESP32-S3 uploader.
-  res.status(200).json({ received: true, sequence: latest.sequence });
+  // Keep Stage 3's response shape; a pending command rides along with it,
+  // because the ESP32-S3 only talks to the server when it POSTs.
+  const command = takePendingBuzzer();
+  res.status(200).json({
+    received: true,
+    sequence: latest.sequence,
+    command: command ? { type: 'buzzer', duration_ms: command.duration_ms } : null,
+  });
   broadcast({ type: 'telemetry', data: latest });
+  if (command) {
+    broadcast({ type: 'buzzer', status: 'sent', id: command.id });
+    console.log(`buzzer #${command.id} ${command.duration_ms} ms -> ESP32-S3`);
+  }
 
   console.log(`seq=${latest.sequence} temp=${latest.temperature_c ?? 'NA'}C ` +
     `IR=${latest.ir} RED=${latest.red} BPM=${latest.bpm ?? 'NA'} ` +
@@ -123,6 +133,39 @@ app.post('/api/telemetry', (req, res) => {
     `finger=${latest.finger_detected} ` +
     `clients=${wss.clients.size}`);
 });
+
+// ---- Manual buzzer test: browser -> server -> (telemetry reply) -> ESP32 -> STM32
+type BuzzerCommand = { id: number; duration_ms: number; requested_at: number };
+const BUZZER_DEFAULT_MS = 500;
+const BUZZER_MAX_MS = 2000;
+const BUZZER_EXPIRE_MS = 10000;  // the device POSTs about once per second
+let pendingBuzzer: BuzzerCommand | null = null;
+let nextBuzzerId = 1;
+
+function takePendingBuzzer(): BuzzerCommand | null {
+  const command = pendingBuzzer;
+  pendingBuzzer = null;
+  return command;
+}
+
+app.post('/api/buzzer', (req, res) => {
+  const requested = (req.body as { duration_ms?: unknown } | undefined)?.duration_ms;
+  const duration = requested === undefined ? BUZZER_DEFAULT_MS : requested;
+  if (!Number.isInteger(duration) || (duration as number) < 50 || (duration as number) > BUZZER_MAX_MS) {
+    res.status(400).json({ error: `duration_ms must be an integer from 50 to ${BUZZER_MAX_MS}` });
+    return;
+  }
+  pendingBuzzer = { id: nextBuzzerId++, duration_ms: duration as number, requested_at: Date.now() };
+  res.status(202).json({ queued: true, id: pendingBuzzer.id, duration_ms: pendingBuzzer.duration_ms });
+  broadcast({ type: 'buzzer', status: 'queued', id: pendingBuzzer.id });
+});
+
+const buzzerExpiry = setInterval(() => {
+  if (pendingBuzzer && Date.now() - pendingBuzzer.requested_at > BUZZER_EXPIRE_MS) {
+    broadcast({ type: 'buzzer', status: 'expired', id: pendingBuzzer.id });
+    pendingBuzzer = null;
+  }
+}, 1000);
 
 app.get('/api/latest', (_req, res) => {
   if (!latest) {
@@ -180,12 +223,15 @@ const heartbeat = setInterval(() => {
     connection.ping();
   }
 }, 30000);
-server.on('close', () => clearInterval(heartbeat));
+server.on('close', () => {
+  clearInterval(heartbeat);
+  clearInterval(buzzerExpiry);
+});
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? '0.0.0.0';
 server.listen(port, host, () => {
   console.log(`Stage 4 dashboard listening at http://localhost:${port}`);
   console.log('GET /, /health, /api/latest, /api/history');
-  console.log('POST /api/telemetry, WebSocket /ws');
+  console.log('POST /api/telemetry, POST /api/buzzer, WebSocket /ws');
 });

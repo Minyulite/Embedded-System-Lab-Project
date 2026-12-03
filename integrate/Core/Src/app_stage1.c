@@ -62,6 +62,11 @@ static uint32_t g_boot_ms = 0U;
 static Ppg g_ppg;
 static uint8_t g_i2c_fail_streak = 0U;
 
+/* Manual buzzer test requested from the dashboard (via ESP32 UART). */
+#define BUZZER_TEST_MAX_MS       2000U
+static uint8_t g_buzz_active = 0U;
+static uint32_t g_buzz_until_ms = 0U;
+
 /* ---------------------- 1-Wire / DS18B20 ------------------------- */
 static void OW_InitTiming(void)
 {
@@ -355,7 +360,9 @@ static void Buzzer_Update(uint32_t now)
     /* A single startup chirp checks the transistor/buzzer circuit.
      * No automatic medical alarm decisions are made at this stage.
      */
-    uint8_t on = (uint32_t)(now - g_boot_ms) < BUZZER_SELFTEST_MS;
+    uint8_t on = ((uint32_t)(now - g_boot_ms) < BUZZER_SELFTEST_MS) ||
+                 (g_buzz_active && (int32_t)(g_buzz_until_ms - now) > 0);
+    if (g_buzz_active && (int32_t)(g_buzz_until_ms - now) <= 0) { g_buzz_active = 0U; }
     HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN,
                       on ? GPIO_PIN_SET : GPIO_PIN_RESET);
     g_data.buzzer_on = on;
@@ -449,4 +456,11 @@ void AppStage1_Loop(void)
 void AppStage1_GetLatest(AppStage1_Data *out)
 {
     if (out != NULL) { *out = g_data; }
+}
+
+void AppStage1_BuzzerPulse(uint16_t duration_ms)
+{
+    if (duration_ms > BUZZER_TEST_MAX_MS) { duration_ms = BUZZER_TEST_MAX_MS; }
+    g_buzz_until_ms = HAL_GetTick() + duration_ms;
+    g_buzz_active = (duration_ms > 0U) ? 1U : 0U;
 }

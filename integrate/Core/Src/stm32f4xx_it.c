@@ -22,6 +22,7 @@
 #include "stm32f4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "app_stage2.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -199,5 +200,13 @@ void SysTick_Handler(void)
 /******************************************************************************/
 
 /* USER CODE BEGIN 1 */
+
+/* USART1 RX only (ESP32 -> STM32 commands). Kept in a USER CODE block so
+ * CubeMX regeneration preserves it. Do not also enable the USART1 global
+ * interrupt in the .ioc, or CubeMX will generate a second handler. */
+void USART1_IRQHandler(void)
+{
+  AppStage2_UartRxIrq();
+}
 
 /* USER CODE END 1 */

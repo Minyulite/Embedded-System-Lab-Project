@@ -47,6 +47,22 @@ try {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...reading, sequence: 103, signal_status: 'bogus' }),
   });
   if (badRes.status !== 400) throw new Error(`invalid status POST returned ${badRes.status}, expected 400`);
+
+  // Buzzer test: queued command is delivered once, in the next telemetry reply.
+  const post = (path, body) => fetch(base + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const queued = await post('/api/buzzer', { duration_ms: 500 });
+  if (queued.status !== 202) throw new Error(`buzzer POST returned ${queued.status}`);
+  const first = await (await post('/api/telemetry', { ...reading, sequence: 104 })).json();
+  if (first.command?.type !== 'buzzer' || first.command.duration_ms !== 500) {
+    throw new Error(`buzzer command not delivered: ${JSON.stringify(first)}`);
+  }
+  const second = await (await post('/api/telemetry', { ...reading, sequence: 105 })).json();
+  if (second.command !== null) throw new Error('buzzer command delivered twice');
+  const tooLong = await post('/api/buzzer', { duration_ms: 60000 });
+  if (tooLong.status !== 400) throw new Error(`oversized buzzer POST returned ${tooLong.status}`);
+  console.log('PASS: buzzer command queued -> delivered once in telemetry reply');
   console.log('PASS: HTTP POST -> TypeScript backend -> WebSocket -> browser payload');
   console.log('Latest:', latest);
 } catch (error) {

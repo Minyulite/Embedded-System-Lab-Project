@@ -14,7 +14,7 @@ constexpr char WIFI_PASSWORD[] = "YOUR_WIFI_PASSWORD";
 constexpr char SERVER_BASE_URL[] = "http://192.168.1.42:8080";
 
 constexpr int UART_RX_PIN = 17;             // STM32 PA9 (USART1 TX) -> GPIO17
-constexpr int UART_TX_PIN = 18;             // optional STM32 PA10 (USART1 RX)
+constexpr int UART_TX_PIN = 18;             // -> STM32 PA10 (USART1 RX), needed for the buzzer test
 constexpr uint32_t UART_BAUD = 115200;
 constexpr size_t UART_LINE_CAPACITY = 256;
 constexpr uint16_t MAX_WAVE_PER_UART_FRAME = 10;
@@ -256,7 +256,8 @@ static String buildSummaryJson(const SensorReading &r) {
 }
 
 // A bounded HTTP POST; returns HTTP response code (negative on transport error).
-static int httpPostJson(const String &path, const String &body) {
+// When response is non-null, a successful reply body is stored there.
+static int httpPostJson(const String &path, const String &body, String *response = nullptr) {
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(1200);
@@ -264,8 +265,33 @@ static int httpPostJson(const String &path, const String &body) {
   if (!http.begin(client, url)) return -1;
   http.addHeader("Content-Type", "application/json");
   int status = http.POST(body);
+  if (response && status >= 200 && status < 300) *response = http.getString();
   http.end();
   return status;
+}
+
+// Send a buzzer test command to the STM32: "@B,<ms>*<XOR checksum>\n".
+static void sendBuzzerCommand(long durationMs) {
+  if (durationMs < 1 || durationMs > 2000) return;
+  char payload[16];
+  snprintf(payload, sizeof(payload), "B,%ld", durationMs);
+  uint8_t checksum = 0U;
+  for (const char *p = payload; *p; ++p) checksum ^= (uint8_t)*p;
+  char frame[24];
+  int n = snprintf(frame, sizeof(frame), "@%s*%02X\n", payload, (unsigned)checksum);
+  if (n > 0 && (size_t)n < sizeof(frame)) {
+    Serial1.write((const uint8_t *)frame, (size_t)n);
+    Serial.printf("UART -> STM32 buzzer %ld ms\n", durationMs);
+  }
+}
+
+// The server piggybacks pending commands on the telemetry reply:
+// {"received":true,"sequence":N,"command":{"type":"buzzer","duration_ms":500}}
+static void handleServerCommand(const String &reply) {
+  const int at = reply.indexOf("\"duration_ms\":");
+  if (at < 0 || reply.indexOf("\"buzzer\"") < 0) return;
+  const long ms = strtol(reply.c_str() + at + 14, nullptr, 10);
+  sendBuzzerCommand(ms);
 }
 
 static void postSummary() {
@@ -274,8 +300,10 @@ static void postSummary() {
   if (lastSummaryTry != 0U && now - lastSummaryTry < 500U) return;
   lastSummaryTry = now;
   SensorReading sending = pendingSummary;
-  int status = httpPostJson("/api/telemetry", buildSummaryJson(sending));
+  String reply;
+  int status = httpPostJson("/api/telemetry", buildSummaryJson(sending), &reply);
   Serial.printf("POST seq=%lu status=%d\n", (unsigned long)sending.seq, status);
+  if (status >= 200 && status < 300) handleServerCommand(reply);
   if (status >= 200 && status < 300 && hasSummary && pendingSummary.seq == sending.seq)
     hasSummary = false;
 }

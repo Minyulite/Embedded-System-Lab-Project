@@ -39,4 +39,7 @@ void AppStage1_Loop(void);
 /* Snapshot for subsequent ESP32 UART integration. */
 void AppStage1_GetLatest(AppStage1_Data *out);
 
+/* Sound the buzzer for duration_ms (capped at 2000 ms). Manual test only. */
+void AppStage1_BuzzerPulse(uint16_t duration_ms);
+
 #endif  /* APP_STAGE1_H */
