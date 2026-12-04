@@ -119,18 +119,18 @@
         <div class="trend-grid">
           <article class="panel">
             <div class="panel-head"><div><h3>Temperature</h3><span class="panel-meta">°C</span></div></div>
-            <div class="plot plot-trend"><canvas id="tempChart" role="img" aria-label="Temperature history chart"></canvas><div class="plot-empty" id="tempEmpty">Waiting for temperature history…</div></div>
+            <div class="plot plot-trend"><canvas id="tempChart">Temperature history chart</canvas><div class="plot-empty" id="tempEmpty">Waiting for temperature history…</div></div>
           </article>
           <article class="panel">
             <div class="panel-head"><div><h3>Heart rate</h3><span class="panel-meta">BPM, estimated</span></div></div>
-            <div class="plot plot-trend"><canvas id="bpmChart" role="img" aria-label="Heart rate estimate history chart"></canvas><div class="plot-empty" id="bpmEmpty">Waiting for a valid pulse estimate…</div></div>
+            <div class="plot plot-trend"><canvas id="bpmChart">Heart rate estimate history chart</canvas><div class="plot-empty" id="bpmEmpty">Waiting for a valid pulse estimate…</div></div>
           </article>
           <article class="panel">
             <div class="panel-head">
               <div><h3>Optical readings</h3><span class="panel-meta">Sensor intensity, not a pulse waveform</span></div>
               <div class="legend"><span><i class="dot dot-ir"></i>IR</span><span><i class="dot dot-red"></i>Red</span></div>
             </div>
-            <div class="plot plot-trend"><canvas id="opticalChart" role="img" aria-label="Normalized infrared and red optical intensity history chart"></canvas><div class="plot-empty" id="opticalEmpty">Waiting for optical samples…</div></div>
+            <div class="plot plot-trend"><canvas id="opticalChart">Normalized infrared and red optical intensity history chart</canvas><div class="plot-empty" id="opticalEmpty">Waiting for optical samples…</div></div>
           </article>
         </div>
       </section>
@@ -149,7 +149,7 @@
             <div><h3>AC pulse waveform</h3><span class="panel-meta">Raw minus a DC estimate, baseline removed in the browser. Ticks mark detected beats</span></div>
             <div class="legend"><span><i class="dot dot-ir"></i>Infrared</span><span><i class="dot dot-red"></i>Red</span></div>
           </div>
-          <div class="plot plot-main"><canvas id="acWaveChart" role="img" aria-label="DC removed infrared and red PPG samples over five seconds"></canvas><div class="plot-empty" id="acWaveEmpty">Place a finger on the MAX30100 to see pulse oscillations</div></div>
+          <div class="plot plot-main"><canvas id="acWaveChart">DC removed infrared and red PPG samples over five seconds</canvas><div class="plot-empty" id="acWaveEmpty">Place a finger on the MAX30100 to see pulse oscillations</div></div>
           <div class="panel-foot"><span>EMA baseline α = 0.01 at 100 Hz, not the STM32 BPM filter</span><span class="mono" id="waveSamples">0 samples</span></div>
         </article>
 
@@ -158,7 +158,7 @@
             <div><h3>Raw optical waveform</h3><span class="panel-meta">Original 16-bit sensor values, separate vertical scale per LED</span></div>
             <div class="legend"><span><i class="dot dot-ir"></i>Infrared</span><span><i class="dot dot-red"></i>Red</span></div>
           </div>
-          <div class="plot plot-raw"><canvas id="rawWaveChart" role="img" aria-label="Original raw infrared and red PPG samples over five seconds"></canvas><div class="plot-empty" id="rawWaveEmpty">Waiting for raw 100 Hz waveform packets…</div></div>
+          <div class="plot plot-raw"><canvas id="rawWaveChart">Original raw infrared and red PPG samples over five seconds</canvas><div class="plot-empty" id="rawWaveEmpty">Waiting for raw 100 Hz waveform packets…</div></div>
         </article>
       </section>
 
@@ -208,14 +208,14 @@
               <div><dt>pNN50</dt><dd class="mono"><span id="pnn50">—</span><small>%</small></dd></div>
               <div><dt>Mean interval</dt><dd class="mono"><span id="meanNn">—</span><small>ms</small></dd></div>
             </dl>
-            <div class="plot plot-tacho"><canvas id="tachoChart" role="img" aria-label="Beat-to-beat interval chart"></canvas><div class="plot-empty" id="tachoEmpty">Collecting beats…</div></div>
+            <div class="plot plot-tacho"><canvas id="tachoChart">Beat-to-beat interval chart</canvas><div class="plot-empty" id="tachoEmpty">Collecting beats…</div></div>
             <div class="panel-foot"><span>Each point is one interval between beats</span><span class="mono" id="hrvCount">0 / 30 intervals</span></div>
           </article>
           <article class="panel">
             <div class="panel-head">
               <div><h3>Frequency spectrum</h3><span class="panel-meta">AC signal, last 10 s, 0.5–4 Hz</span></div>
             </div>
-            <div class="plot plot-spectrum"><canvas id="spectrumChart" role="img" aria-label="Pulse frequency spectrum"></canvas><div class="plot-empty" id="spectrumEmpty">Needs 6 s of signal…</div></div>
+            <div class="plot plot-spectrum"><canvas id="spectrumChart">Pulse frequency spectrum</canvas><div class="plot-empty" id="spectrumEmpty">Needs 6 s of signal…</div></div>
             <div class="panel-foot"><span>The tallest peak is the heart rate</span><span class="mono" id="spectrumPeak">—</span></div>
           </article>
         </div>

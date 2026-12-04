@@ -8,6 +8,10 @@ import { AlertEngine, type ActiveAlert } from './alerts.js';
 import { Store, type StoredMeasurement } from './db.js';
 import { CONTEXTS, Measurement, type MeasurementContext, type MeasurementResult } from './measurement.js';
 
+// Local settings such as DATABASE_URL live in .env, which is not committed.
+// Copy .env.example to .env to get started.
+try { process.loadEnvFile(); } catch { /* no .env file: use the process environment only */ }
+
 type Telemetry = {
   device_id: string;
   sequence: number;
@@ -113,10 +117,9 @@ function broadcast(message: object): void {
 
 // ------------------------------------------------------------ measurements
 
-// Defaults to the docker-compose database; set DATABASE_URL=off to run without one.
-const DEFAULT_DATABASE_URL = 'postgres://pulseboard:pulseboard@localhost:5433/pulseboard';
-const databaseUrl = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
-const store = new Store(databaseUrl === 'off' ? undefined : databaseUrl);
+// Without DATABASE_URL (or with DATABASE_URL=off) the server runs without saving measurements.
+const databaseUrl = process.env.DATABASE_URL;
+const store = new Store(!databaseUrl || databaseUrl === 'off' ? undefined : databaseUrl);
 
 let measurement: Measurement | null = null;
 let lastResult: { result: MeasurementResult | StoredMeasurement; saved: boolean } | null = null;

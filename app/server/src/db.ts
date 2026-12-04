@@ -86,7 +86,7 @@ export class Store {
   async start(onChange: () => void): Promise<void> {
     if (!this.url) {
       this.state = 'unavailable';
-      this.lastError = 'DATABASE_URL is off';
+      this.lastError = 'DATABASE_URL is not set';
       onChange();
       return;
     }
