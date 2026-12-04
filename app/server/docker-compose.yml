@@ -1,0 +1,23 @@
+# Postgres for Pulseboard measurements. Start with: npm run db:up
+# Host port 5433 avoids clashing with another Postgres on 5432.
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: pulseboard-db
+    environment:
+      POSTGRES_USER: pulseboard
+      POSTGRES_PASSWORD: pulseboard
+      POSTGRES_DB: pulseboard
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pulseboard-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulseboard -d pulseboard"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pulseboard-data:

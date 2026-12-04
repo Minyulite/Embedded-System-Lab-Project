@@ -1,4 +1,6 @@
-export {};
+import {
+  ageText, canvas, drawGraticule, duration, el, format, INK, LABEL_FONT, prepareCanvas, setText, signed, type Quality,
+} from './shared.js';
 
 type Telemetry = {
   device_id: string;
@@ -19,14 +21,34 @@ type WaveformSnapshot = {
   last_received_at: string | null;
   points: WavePoint[];
 };
+type ActiveAlert = { code: string; severity: 'info' | 'warning' | 'critical'; message: string; since: string };
+type AnalysisState = {
+  computed_at: string;
+  wave: {
+    quality: { level: Quality; score: number; perfusion_ir: number | null; perfusion_red: number | null; reasons: string[] };
+    beats: number[];
+    beat_bpm: number | null;
+    spectral_bpm: number | null;
+    spectrum: { start_hz: number; step_hz: number; power: number[]; peak_hz: number | null } | null;
+    respiration_rate: number | null;
+    respiration_confidence: number | null;
+  } | null;
+  stm32_bpm: number | null;
+  bpm_difference: number | null;
+  hrv: { rmssd_ms: number | null; sdnn_ms: number | null; pnn50_pct: number | null; mean_nn_ms: number | null;
+         intervals: number; needed: number; window_s: number; tachogram: { index: number; ibi_ms: number }[] };
+  temperature: { state: 'unknown' | 'warming' | 'cooling' | 'stable'; slope_c_per_min: number | null };
+  alerts: ActiveAlert[];
+};
 type SnapshotMessage = { type: 'snapshot'; latest: Telemetry | null; history: Telemetry[];
-                         waveform?: WaveformSnapshot };
+                         waveform?: WaveformSnapshot; analysis?: AnalysisState | null };
+type AnalysisMessage = { type: 'analysis'; data: AnalysisState };
 type TelemetryMessage = { type: 'telemetry'; data: Telemetry };
 type WaveformMessage = {
   type: 'waveform'; device_id: string; sample_rate_hz: number;
   received_at: string; reset: boolean; points: WavePoint[];
 };
-type Incoming = SnapshotMessage | TelemetryMessage | WaveformMessage;
+type Incoming = SnapshotMessage | TelemetryMessage | WaveformMessage | AnalysisMessage;
 type WaveViewPoint = { index: number; ir: number; red: number; irAC: number | null; redAC: number | null };
 type WaveSeries = { get: (p: WaveViewPoint) => number | null; color: string };
 type Status = 'connecting' | 'waiting' | 'live' | 'stale' | 'offline';
@@ -39,17 +61,6 @@ const WAVE_WINDOW_SAMPLES = 500;   // 5 sec at nominal 100 Hz
 const MAX_WAVE_HISTORY = 1200;     // preserve filter warmup before plot
 const BASELINE_ALPHA = 0.01;       // EMA DC tracking at 100 Hz (visualization only)
 const FINGER_THRESHOLD = 1000;
-const el = (id: string): HTMLElement => {
-  const element = document.getElementById(id);
-  if (!element) throw new Error(`Missing element: ${id}`);
-  return element;
-};
-const canvas = (id: string): HTMLCanvasElement => {
-  const element = el(id);
-  if (!(element instanceof HTMLCanvasElement)) throw new Error(`Not a canvas: ${id}`);
-  return element;
-};
-
 let history: Telemetry[] = [];
 let latest: Telemetry | null = null;
 let waveHistory: WavePoint[] = [];
@@ -59,9 +70,7 @@ let socket: WebSocket | null = null;
 let reconnectDelay = 1000;
 let reconnectTimer: number | null = null;
 let status: Status = 'connecting';
-
-const COLORS = { teal: '#42ddc0', violet: '#ab96fa', amber: '#ffc26e', pink: '#fa88aa' };
-
+let analysis: AnalysisState | null = null;
 function isCurrent(): boolean {
   if (!latest || !socket || socket.readyState !== WebSocket.OPEN) return false;
   const age = Date.now() - Date.parse(latest.received_at);
@@ -76,23 +85,8 @@ function getStatus(): Status {
   return isCurrent() ? 'live' : 'stale';
 }
 
-function ageText(iso: string): string {
-  const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
-  if (elapsed < 2) return 'Just now';
-  if (elapsed < 60) return `${elapsed}s ago`;
-  if (elapsed < 3600) return `${Math.floor(elapsed / 60)}m ago`;
-  return `${Math.floor(elapsed / 3600)}h ago`;
-}
-function format(value: number | null | undefined, digits = 1): string {
-  return value == null || !Number.isFinite(value) ? '—' : value.toFixed(digits);
-}
 function integer(value: number | null | undefined): string {
   return value == null || !Number.isFinite(value) ? '—' : Math.round(value).toLocaleString();
-}
-
-function setText(id: string, text: string): void {
-  const target = el(id);
-  if (target.textContent !== text) target.textContent = text;
 }
 
 function updateStatus(): void {
@@ -108,26 +102,26 @@ function updateStatus(): void {
   const pillDot = el('connectionPill').querySelector('.status-dot');
   if (pillDot) pillDot.className = dotSidebar.className;
   const banner = el('healthBanner');
-  banner.className = `health-banner ${next}`;
+  banner.className = `health ${next}`;
   const title: Record<Status, string> = {
     connecting: 'Connecting to the dashboard server',
     waiting: 'Waiting for the first STM32 reading',
-    live: 'Live telemetry is flowing normally',
+    live: 'Receiving readings',
     stale: 'No new sensor measurements',
     offline: 'WebSocket connection lost',
   };
   const description: Record<Status, string> = {
-    connecting: 'Opening a WebSocket to the local TypeScript backend.',
-    waiting: 'The server is reachable. Start STM32 and ESP32-S3 to begin streaming.',
-    live: 'The ESP32-S3 is uploading data and your browser is receiving updates.',
-    stale: 'The latest measurement is too old. Check STM32, ESP32-S3 or Wi-Fi.',
-    offline: 'The browser will automatically try reconnecting to the backend.',
+    connecting: 'Opening a WebSocket to the local backend',
+    waiting: 'The server is reachable. Start the STM32 and ESP32-S3 to begin streaming',
+    live: 'The ESP32-S3 is uploading and this page updates as data arrives',
+    stale: 'The latest measurement is too old. Check the STM32, ESP32-S3 or Wi-Fi',
+    offline: 'Reconnecting to the backend automatically',
   };
   setText('healthTitle', title[next]);
   setText('healthDescription', description[next]);
   setText('healthAge', latest ? ageText(latest.received_at) : '—');
   setText('lastUpdate', latest ? new Date(latest.received_at).toLocaleTimeString() : 'No data yet');
-  setText('deviceId', latest ? `Device ${latest.device_id} · Seq ${latest.sequence}` : 'Device —');
+  setText('deviceId', latest ? `${latest.device_id} · seq ${latest.sequence}` : 'Device —');
 
   // Never show outdated measurements as if they are live.
   const current = next === 'live' ? latest : null;
@@ -136,7 +130,7 @@ function updateStatus(): void {
   setText('spo2', format(current?.spo2_demo));
   setText('ir', integer(current?.ir));
   setText('red', integer(current?.red));
-  setText('fingerTag', current ? (current.finger_detected ? 'Finger detected' : 'No finger') : 'Unavailable');
+  setText('fingerTag', current ? (current.finger_detected ? 'Finger on sensor' : 'No finger') : 'Unavailable');
   updateWaveStatus();
 }
 
@@ -145,7 +139,7 @@ function updateWaveStatus(): void {
   const connected = socket?.readyState === WebSocket.OPEN;
   const streaming = connected && age >= -3000 && age < STALE_MS;
   setText('waveStreamStatus', streaming
-    ? `Streaming · ${waveRate} Hz nominal`
+    ? `Streaming at ${waveRate} Hz`
     : !lastWaveReceivedAt ? 'Waiting for waveform packets' : 'Waveform stream stale');
   setText('waveStreamAge', lastWaveReceivedAt ? ageText(lastWaveReceivedAt) : 'No packets yet');
   const dot = el('waveDot');
@@ -202,6 +196,8 @@ function connect(): void {
           lastWaveReceivedAt = message.waveform.last_received_at;
           waveRate = message.waveform.sample_rate_hz;
         }
+        analysis = message.analysis ?? null;
+        renderAnalysis();
         drawCharts();
       } else if (message.type === 'telemetry') {
         latest = message.data;
@@ -212,6 +208,10 @@ function connect(): void {
         lastWaveReceivedAt = message.received_at;
         updateWaveHistory(message.points, message.reset);
         drawWaveCharts();
+      } else if (message.type === 'analysis') {
+        analysis = message.data;
+        renderAnalysis();
+        drawAnalysisCharts();
       }
       updateStatus();
     } catch (error) {
@@ -261,10 +261,10 @@ function drawLineChart(id: string, emptyId: string, series: PlotSeries[], normal
   el(emptyId).hidden = available;
   if (!available) return;
 
-  const left = normalizeIndependently ? 16 : 45;
-  const top = 10;
-  const right = 8;
-  const bottom = 23;
+  const left = normalizeIndependently ? 0 : 48;
+  const top = 4;
+  const right = 4;
+  const bottom = 24;
   const plotW = w - left - right;
   const plotH = h - top - bottom;
   if (plotW <= 0 || plotH <= 0) return;
@@ -285,34 +285,29 @@ function drawLineChart(id: string, emptyId: string, series: PlotSeries[], normal
   const x = (item: Telemetry) => left + (Date.parse(item.received_at) - start) / CHART_WINDOW_MS * plotW;
   const y = (value: number, range: { min: number; max: number }) => top + (1 - (value - range.min) / (range.max - range.min)) * plotH;
 
-  ctx.font = '10px ui-sans-serif, system-ui';
-  ctx.textAlign = 'left';
-  for (let row = 0; row <= 3; row++) {
-    const lineY = top + row * plotH / 3;
-    ctx.strokeStyle = '#2a3a50';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(left, lineY); ctx.lineTo(w - right, lineY); ctx.stroke();
-    if (!normalizeIndependently) {
-      ctx.fillStyle = '#7388a1';
+  drawGraticule(ctx, left, top, plotW, plotH, 4, 3, 0);
+  ctx.font = LABEL_FONT;
+  ctx.fillStyle = INK.label;
+  if (!normalizeIndependently) {
+    ctx.textAlign = 'right';
+    for (let row = 0; row <= 3; row++) {
       const range = ranges[0];
       const labelValue = range.max - row * (range.max - range.min) / 3;
-      ctx.fillText(niceValue(labelValue), 1, lineY + 3);
+      ctx.fillText(niceValue(labelValue), left - 8, top + row * plotH / 3 + 4);
     }
   }
-
-  ctx.fillStyle = '#7388a1';
   ctx.textAlign = 'left';
-  ctx.fillText('−2m', left, h - 5);
+  ctx.fillText('−2m', left, h - 4);
   ctx.textAlign = 'center';
-  ctx.fillText('−1m', left + plotW / 2, h - 5);
+  ctx.fillText('−1m', left + plotW / 2, h - 4);
   ctx.textAlign = 'right';
-  ctx.fillText('Now', w - right, h - 5);
+  ctx.fillText('Now', w - right, h - 4);
 
   for (let s = 0; s < series.length; s++) {
     const entry = series[s];
     const range = ranges[s];
     ctx.strokeStyle = entry.color;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.5;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
@@ -335,12 +330,11 @@ function drawLineChart(id: string, emptyId: string, series: PlotSeries[], normal
       visibleCount++;
     }
     ctx.stroke();
-    if (visibleCount === 1) {
-      const item = rows.find((r) => entry.get(r) != null);
-      if (item) {
-        const val = entry.get(item)!;
-        ctx.beginPath(); ctx.arc(x(item), y(val, range), 3, 0, 2 * Math.PI); ctx.fillStyle = entry.color; ctx.fill();
-      }
+    // Readout dot on the newest value, like a monitor trace head.
+    const lastItem = [...rows].reverse().find((r) => { const v = entry.get(r); return v != null && Number.isFinite(v); });
+    if (lastItem && visibleCount > 0) {
+      ctx.beginPath(); ctx.arc(x(lastItem), y(entry.get(lastItem)!, range), 3, 0, 2 * Math.PI);
+      ctx.fillStyle = entry.color; ctx.fill();
     }
   }
 }
@@ -380,7 +374,7 @@ function buildWaveView(): WaveViewPoint[] {
   return view;
 }
 
-function drawWaveChart(id: string, emptyId: string, all: WaveViewPoint[], series: WaveSeries[]): void {
+function drawWaveChart(id: string, emptyId: string, all: WaveViewPoint[], series: WaveSeries[], markers: number[] = []): void {
   const target = canvas(id);
   const ctx = target.getContext('2d');
   if (!ctx) return;
@@ -401,10 +395,10 @@ function drawWaveChart(id: string, emptyId: string, all: WaveViewPoint[], series
   el(emptyId).hidden = available;
   if (!available) return;
 
-  const left = 16;
-  const top = 9;
-  const right = 10;
-  const bottom = 25;
+  const left = 0;
+  const top = 4;
+  const right = 0;
+  const bottom = 24;
   const plotW = w - left - right;
   const plotH = h - top - bottom;
   if (plotW < 20 || plotH < 20) return;
@@ -420,23 +414,32 @@ function drawWaveChart(id: string, emptyId: string, all: WaveViewPoint[], series
   const y = (v: number, range: { min: number; max: number }) =>
     top + (1 - (v - range.min) / (range.max - range.min)) * plotH;
 
-  for (let i = 0; i <= 4; ++i) {
-    const yy = top + i * plotH / 4;
-    ctx.strokeStyle = '#29394f';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(w - right, yy); ctx.stroke();
+  // 10 divisions of 0.5 s across, 4 down, minor ticks every 0.1 s.
+  drawGraticule(ctx, left, top, plotW, plotH, 10, 4, 5);
+  ctx.font = LABEL_FONT;
+  ctx.fillStyle = INK.label;
+  for (let sec = 5; sec >= 0; sec--) {
+    const xx = left + (5 - sec) / 5 * plotW;
+    ctx.textAlign = sec === 5 ? 'left' : sec === 0 ? 'right' : 'center';
+    ctx.fillText(sec === 0 ? 'Now' : `−${sec}s`, xx, h - 4);
   }
-  ctx.font = '11px ui-sans-serif, system-ui';
-  ctx.fillStyle = '#91a6bf';
-  ctx.textAlign = 'left'; ctx.fillText('−5s', left, h - 6);
-  ctx.textAlign = 'center'; ctx.fillText('−2.5s', left + plotW / 2, h - 6);
-  ctx.textAlign = 'right'; ctx.fillText('Now', w - right, h - 6);
+
+  // Detected beats: a short tick at the top edge, like a monitor's beat marker.
+  ctx.strokeStyle = '#a1a1a6';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (const beat of markers) {
+    if (beat < firstIndex || beat > endIndex) continue;
+    const xx = Math.round(x(beat)) + 0.5;
+    ctx.moveTo(xx, top); ctx.lineTo(xx, top + 10);
+  }
+  ctx.stroke();
 
   series.forEach((item, seriesIndex) => {
     const range = ranges[seriesIndex];
     if (!range) return;
     ctx.strokeStyle = item.color;
-    ctx.lineWidth = 1.7;
+    ctx.lineWidth = item.color === INK.ir ? 1.75 : 1.25;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -458,33 +461,184 @@ function drawWaveChart(id: string, emptyId: string, all: WaveViewPoint[], series
 function drawWaveCharts(): void {
   const view = buildWaveView();
   drawWaveChart('rawWaveChart', 'rawWaveEmpty', view, [
-    { get: (p) => p.ir, color: COLORS.amber },
-    { get: (p) => p.red, color: COLORS.pink },
+    { get: (p) => p.red, color: INK.red },
+    { get: (p) => p.ir, color: INK.ir },
   ]);
   drawWaveChart('acWaveChart', 'acWaveEmpty', view, [
-    { get: (p) => p.irAC, color: COLORS.amber },
-    { get: (p) => p.redAC, color: COLORS.pink },
-  ]);
-  setText('waveSamples', `${view.length.toLocaleString()} received in browser buffer`);
+    { get: (p) => p.redAC, color: INK.red },
+    { get: (p) => p.irAC, color: INK.ir },
+  ], analysis?.wave?.beats ?? []);
+  setText('waveSamples', `${view.length.toLocaleString()} samples buffered`);
 }
 
 function drawCharts(): void {
-  drawLineChart('tempChart', 'tempEmpty', [{ get: (r) => r.temperature_c, color: COLORS.teal }]);
-  drawLineChart('bpmChart', 'bpmEmpty', [{ get: (r) => r.bpm, color: COLORS.violet }]);
+  drawLineChart('tempChart', 'tempEmpty', [{ get: (r) => r.temperature_c, color: INK.ir }]);
+  drawLineChart('bpmChart', 'bpmEmpty', [{ get: (r) => r.bpm, color: INK.ir }]);
   drawLineChart('opticalChart', 'opticalEmpty', [
-    { get: (r) => r.finger_detected ? r.ir : null, color: COLORS.amber },
-    { get: (r) => r.finger_detected ? r.red : null, color: COLORS.pink },
+    { get: (r) => r.finger_detected ? r.red : null, color: INK.red },
+    { get: (r) => r.finger_detected ? r.ir : null, color: INK.ir },
   ], true);
   drawWaveCharts();
+  drawAnalysisCharts();
 }
 
 function tick(): void {
   setText('clock', new Date().toLocaleTimeString());
   updateStatus();
+  renderAlerts();
+}
+
+// ------------------------------------------------------------------ analysis
+
+function renderAnalysis(): void {
+  const a = analysis;
+  const wave = a?.wave ?? null;
+  const q = wave?.quality;
+  const levelText: Record<Quality, string> = { none: 'No finger', poor: 'Poor', fair: 'Fair', good: 'Good' };
+  const levelEl = el('qualityLevel');
+  setText('qualityLevel', q ? levelText[q.level] : '—');
+  levelEl.className = q && q.level !== 'none' ? `quality-${q.level}` : '';
+  setText('qualityScore', q && q.level !== 'none' ? `${q.score}/100` : '');
+  setText('qualityReason', q ? (q.reasons[0] ?? 'Clean pulse signal') : 'Waiting for waveform');
+  setText('perfusion', q?.perfusion_ir != null ? `PI ${q.perfusion_ir.toFixed(2)}%` : 'PI —');
+
+  setText('beatBpm', wave?.beat_bpm != null ? `${wave.beat_bpm.toFixed(1)} BPM` : '—');
+  setText('spectralBpm', wave?.spectral_bpm != null ? `${wave.spectral_bpm.toFixed(1)} BPM` : '—');
+  setText('stm32Bpm', a?.stm32_bpm != null ? `${a.stm32_bpm.toFixed(1)} BPM` : '—');
+  setText('bpmDiff', a?.bpm_difference != null ? `${signed(a.bpm_difference)} BPM` : '—');
+
+  setText('respRate', wave?.respiration_rate != null ? wave.respiration_rate.toFixed(1) : '—');
+  setText('respConfidence', wave?.respiration_confidence != null
+    ? `${Math.round(wave.respiration_confidence * 100)}% confidence` : '—');
+
+  const tempText = { unknown: '—', warming: 'Warming', cooling: 'Cooling', stable: 'Stable' };
+  setText('tempState', a ? tempText[a.temperature.state] : '—');
+  setText('tempSlope', a?.temperature.slope_c_per_min != null ? `${signed(a.temperature.slope_c_per_min, 2)} °C/min` : '—');
+
+  const h = a?.hrv;
+  setText('rmssd', format(h?.rmssd_ms));
+  setText('sdnn', format(h?.sdnn_ms));
+  setText('pnn50', format(h?.pnn50_pct));
+  setText('meanNn', h?.mean_nn_ms != null ? Math.round(h.mean_nn_ms).toString() : '—');
+  setText('hrvCount', h ? (h.intervals < h.needed ? `${h.intervals} / ${h.needed} intervals` : `${h.intervals} intervals · ${duration(h.window_s)}`) : '—');
+  const spectrum = wave?.spectrum;
+  setText('spectrumPeak', spectrum?.peak_hz != null ? `${spectrum.peak_hz.toFixed(2)} Hz = ${(spectrum.peak_hz * 60).toFixed(0)} BPM` : '—');
+
+  renderAlerts();
+}
+
+function renderAlerts(): void {
+  const box = el('alerts');
+  const list = analysis?.alerts ?? [];
+  box.hidden = list.length === 0;
+  const severityText = { critical: 'Critical', warning: 'Warning', info: 'Info' };
+  const rows = list.map((alert) => {
+    const row = document.createElement('div');
+    row.className = `alert ${alert.severity}`;
+    const sev = document.createElement('span');
+    sev.className = 'alert-severity';
+    sev.textContent = severityText[alert.severity];
+    const msg = document.createElement('span');
+    msg.textContent = alert.message;
+    const since = document.createElement('span');
+    since.className = 'alert-since';
+    since.textContent = `for ${duration((Date.now() - Date.parse(alert.since)) / 1000)}`;
+    row.append(sev, msg, since);
+    return row;
+  });
+  box.replaceChildren(...rows);
+}
+
+/** Beat-to-beat intervals, one dot per interval. */
+function drawTachogram(): void {
+  const view = prepareCanvas('tachoChart');
+  if (!view) return;
+  const { ctx, w, h } = view;
+  const points = analysis?.hrv.tachogram ?? [];
+  el('tachoEmpty').hidden = points.length >= 2;
+  if (points.length < 2) return;
+  const left = 48, top = 8, right = 4, bottom = 8;
+  const plotW = w - left - right;
+  const plotH = h - top - bottom;
+  const values = points.map((p) => p.ibi_ms);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const pad = Math.max(20, (max - min) * 0.2);
+  const lo = min - pad;
+  const hi = max + pad;
+  drawGraticule(ctx, left, top, plotW, plotH, 6, 3, 0);
+  ctx.font = LABEL_FONT;
+  ctx.fillStyle = INK.label;
+  ctx.textAlign = 'right';
+  for (let r = 0; r <= 3; r++) ctx.fillText(String(Math.round(hi - (r * (hi - lo)) / 3)), left - 8, top + (r * plotH) / 3 + 4);
+  const x = (i: number) => left + (i / (points.length - 1)) * plotW;
+  const y = (v: number) => top + (1 - (v - lo) / (hi - lo)) * plotH;
+  ctx.strokeStyle = INK.ir;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  points.forEach((p, i) => (i ? ctx.lineTo(x(i), y(p.ibi_ms)) : ctx.moveTo(x(i), y(p.ibi_ms))));
+  ctx.stroke();
+  ctx.fillStyle = INK.ir;
+  points.forEach((p, i) => { ctx.beginPath(); ctx.arc(x(i), y(p.ibi_ms), 2, 0, 2 * Math.PI); ctx.fill(); });
+}
+
+function drawSpectrum(): void {
+  const view = prepareCanvas('spectrumChart');
+  if (!view) return;
+  const { ctx, w, h } = view;
+  const spectrum = analysis?.wave?.spectrum ?? null;
+  el('spectrumEmpty').hidden = spectrum !== null;
+  if (!spectrum) return;
+  const left = 0, top = 8, right = 0, bottom = 24;
+  const plotW = w - left - right;
+  const plotH = h - top - bottom;
+  const startHz = spectrum.start_hz;
+  const endHz = startHz + spectrum.step_hz * (spectrum.power.length - 1);
+  const x = (f: number) => left + ((f - startHz) / (endHz - startHz)) * plotW;
+  const y = (p: number) => top + (1 - p) * plotH;
+  drawGraticule(ctx, left, top, plotW, plotH, 7, 4, 0);
+  ctx.font = LABEL_FONT;
+  ctx.fillStyle = INK.label;
+  for (let f = 1; f <= 4; f++) {
+    ctx.textAlign = f === 4 ? 'right' : 'center';
+    ctx.fillText(`${f} Hz`, x(f), h - 4);
+  }
+  ctx.textAlign = 'left';
+  ctx.fillText('0.5', x(startHz), h - 4);
+  ctx.beginPath();
+  spectrum.power.forEach((p, k) => {
+    const f = startHz + k * spectrum.step_hz;
+    if (k === 0) ctx.moveTo(x(f), y(p)); else ctx.lineTo(x(f), y(p));
+  });
+  ctx.strokeStyle = INK.ir;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.lineTo(x(endHz), y(0));
+  ctx.lineTo(x(startHz), y(0));
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(66,221,192,0.08)';
+  ctx.fill();
+  if (spectrum.peak_hz !== null) {
+    const px = Math.round(x(spectrum.peak_hz)) + 0.5;
+    ctx.strokeStyle = '#a1a1a6';
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, top + plotH); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#ededed';
+    ctx.textAlign = px > w - 140 ? 'right' : 'left';
+    ctx.fillText(`${(spectrum.peak_hz * 60).toFixed(0)} BPM`, px + (px > w - 140 ? -8 : 8), top + 12);
+  }
+}
+
+function drawAnalysisCharts(): void {
+  drawTachogram();
+  drawSpectrum();
 }
 
 const observer = new ResizeObserver(() => drawCharts());
-for (const id of ['tempChart', 'bpmChart', 'opticalChart', 'rawWaveChart', 'acWaveChart']) observer.observe(canvas(id));
+for (const id of ['tempChart', 'bpmChart', 'opticalChart', 'rawWaveChart', 'acWaveChart', 'tachoChart', 'spectrumChart']) observer.observe(canvas(id));
+void document.fonts?.ready.then(() => drawCharts());
 setInterval(tick, 1000);
 tick();
 connect();

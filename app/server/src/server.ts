@@ -3,6 +3,10 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
+import { analyzeWave, BeatTracker, temperatureTrend, type Hrv, type TemperatureTrend, type WaveAnalysis } from './analysis.js';
+import { AlertEngine, type ActiveAlert } from './alerts.js';
+import { Store, type StoredMeasurement } from './db.js';
+import { CONTEXTS, Measurement, type MeasurementContext, type MeasurementResult } from './measurement.js';
 
 type Telemetry = {
   device_id: string;
@@ -27,9 +31,21 @@ type WaveformUpload = {
   samples: [number, number][];
 };
 type WavePoint = { index: number; ir: number; red: number };
+
+type AnalysisState = {
+  computed_at: string;
+  wave: WaveAnalysis | null;
+  stm32_bpm: number | null;
+  bpm_difference: number | null;   // beat detection minus STM32
+  hrv: Hrv;
+  temperature: TemperatureTrend;
+  alerts: ActiveAlert[];
+};
+
 const WAVE_RATE_HZ = 100;
-const WAVE_HISTORY_LIMIT = 1200; // 12 seconds at 100 Hz
+const WAVE_HISTORY_LIMIT = 3000; // 30 seconds at 100 Hz, enough for respiration
 const WAVE_POST_MAX = 100;
+const STALE_MS = 5000;
 let waveDeviceId: string | null = null;
 let latestWaveAt: string | null = null;
 const waveHistory: WavePoint[] = [];
@@ -95,6 +111,109 @@ function broadcast(message: object): void {
   }
 }
 
+// ------------------------------------------------------------ measurements
+
+// Defaults to the docker-compose database; set DATABASE_URL=off to run without one.
+const DEFAULT_DATABASE_URL = 'postgres://pulseboard:pulseboard@localhost:5433/pulseboard';
+const databaseUrl = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
+const store = new Store(databaseUrl === 'off' ? undefined : databaseUrl);
+
+let measurement: Measurement | null = null;
+let lastResult: { result: MeasurementResult | StoredMeasurement; saved: boolean } | null = null;
+
+function measurementPayload() {
+  return {
+    db: store.status(),
+    status: measurement ? measurement.status() : null,
+    result: lastResult?.result ?? null,
+    saved: lastResult?.saved ?? false,
+  };
+}
+
+async function finishMeasurement(m: Measurement, now: number): Promise<void> {
+  const rmssd = beatTracker.rmssdSince(m.measureStartIndex ?? 0).rmssd_ms;
+  const result = m.result(now, rmssd);
+  const stored = await store.insert(result);
+  lastResult = { result: stored ?? result, saved: stored !== null };
+  broadcast({ type: 'measurement', data: measurementPayload() });
+  if (stored) broadcast({ type: 'measurements_changed' });
+  console.log(`measurement ${stored ? `#${stored.id} saved` : 'not saved (no database)'}: ` +
+    `bpm=${result.bpm ?? 'NA'} spo2=${result.spo2 ?? 'NA'} temp=${result.temperature_c ?? 'NA'} quality=${result.quality}`);
+}
+
+// ---------------------------------------------------------------- analysis
+
+const beatTracker = new BeatTracker();
+const alertEngine = new AlertEngine();
+let analysisState: AnalysisState | null = null;
+
+async function runAnalysis(): Promise<void> {
+  const now = Date.now();
+  const deviceLive = latest !== null && now - Date.parse(latest.received_at) < STALE_MS;
+  const waveLive = latestWaveAt !== null && now - Date.parse(latestWaveAt) < STALE_MS;
+  const wave = waveLive && waveHistory.length ? analyzeWave(waveHistory) : null;
+
+  if (wave && wave.segment_start !== null && wave.quality.level !== 'none') {
+    beatTracker.add(wave.beats, wave.segment_start, waveHistory.at(-1)!.index);
+  }
+  const hrv = beatTracker.hrv();
+  const temperature = temperatureTrend(
+    history.map((h) => ({ at: Date.parse(h.received_at), temp: h.temperature_c })), now);
+  const stm32Bpm = deviceLive ? latest!.bpm : null;
+  const trusted = wave && (wave.quality.level === 'good' || wave.quality.level === 'fair');
+  const bpm = trusted && wave.beat_bpm !== null ? wave.beat_bpm : stm32Bpm;
+
+  const { active } = alertEngine.evaluate({
+    now,
+    hasData: latest !== null,
+    deviceLive,
+    finger: deviceLive ? latest!.finger_detected : null,
+    quality: wave?.quality.level ?? 'none',
+    qualityReason: wave?.quality.reasons[0] ?? null,
+    bpm,
+    temperature: deviceLive ? latest!.temperature_c : null,
+    temperatureTrend: temperature,
+    spo2: deviceLive ? latest!.spo2_demo : null,
+  });
+
+  analysisState = {
+    computed_at: new Date(now).toISOString(),
+    wave,
+    stm32_bpm: stm32Bpm,
+    bpm_difference: wave?.beat_bpm != null && stm32Bpm != null ? Math.round((wave.beat_bpm - stm32Bpm) * 10) / 10 : null,
+    hrv,
+    temperature,
+    alerts: active,
+  };
+  broadcast({ type: 'analysis', data: analysisState });
+
+  if (measurement?.active) {
+    measurement.tick({
+      now,
+      deviceLive,
+      finger: deviceLive ? latest!.finger_detected : null,
+      quality: wave?.quality.level ?? 'none',
+      qualityReasons: wave?.quality.reasons ?? [],
+      beatBpm: wave?.beat_bpm ?? null,
+      stm32Bpm,
+      spo2: deviceLive ? latest!.spo2_demo : null,
+      temperature: deviceLive ? latest!.temperature_c : null,
+      temperatureState: temperature.state,
+      respiration: wave?.respiration_rate ?? null,
+      newestSampleIndex: waveHistory.at(-1)?.index ?? null,
+    });
+    if (measurement.phase === 'done') await finishMeasurement(measurement, now);
+    else broadcast({ type: 'measurement', data: measurementPayload() });
+  }
+}
+
+
+const analysisTimer = setInterval(() => {
+  runAnalysis().catch((err) => console.warn('[analysis]', err));
+}, 1000);
+
+// ------------------------------------------------------------------ routes
+
 app.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
@@ -102,6 +221,7 @@ app.get('/health', (_req, res) => {
     websocket_clients: wss.clients.size,
     waveform_last_received_at: latestWaveAt,
     waveform_buffered_samples: waveHistory.length,
+    database: store.status(),
   });
 });
 
@@ -141,6 +261,7 @@ app.post('/api/waveform', (req, res) => {
     waveHistory.length = 0;
     waveDeviceId = upload.device_id;
     reset = true;
+    beatTracker.reset();
   }
   // HTTP retries can deliver previously accepted batches. Avoid duplicates.
   const latestIndex = waveHistory.at(-1)?.index ?? -1;
@@ -164,6 +285,7 @@ app.post('/api/waveform', (req, res) => {
   broadcast({ type: 'waveform', device_id: upload.device_id,
               sample_rate_hz: WAVE_RATE_HZ, received_at: latestWaveAt,
               reset, points });
+
   console.log(`wave first=${points[0].index} n=${points.length} buffered=${waveHistory.length} clients=${wss.clients.size}`);
 });
 
@@ -188,8 +310,83 @@ app.get('/api/history', (req, res) => {
   res.json({ readings: history.slice(-limit) });
 });
 
+app.get('/api/analysis', (_req, res) => {
+  res.json(analysisState);
+});
+
+// ------------------------------------------------------- measurement routes
+
+const isContext = (v: unknown): v is MeasurementContext => typeof v === 'string' && (CONTEXTS as readonly string[]).includes(v);
+const isNote = (v: unknown): v is string => typeof v === 'string' && v.length <= 200;
+
+app.get('/api/measurements/current', (_req, res) => {
+  res.json(measurementPayload());
+});
+
+app.post('/api/measurements/start', (req, res) => {
+  const context = req.body?.context;
+  const note = req.body?.note ?? '';
+  if (!isContext(context) || !isNote(note)) {
+    res.status(400).json({ error: `context must be one of ${CONTEXTS.join(', ')}; note at most 200 characters` });
+    return;
+  }
+  if (measurement?.active) {
+    res.status(409).json({ error: 'A measurement is already running', status: measurement.status() });
+    return;
+  }
+  measurement = new Measurement(latest?.device_id ?? waveDeviceId ?? 'stm32-01', context, note.trim(), Date.now());
+  lastResult = null;
+  broadcast({ type: 'measurement', data: measurementPayload() });
+  res.status(201).json(measurementPayload());
+});
+
+app.post('/api/measurements/cancel', (_req, res) => {
+  measurement?.cancel();
+  broadcast({ type: 'measurement', data: measurementPayload() });
+  res.json(measurementPayload());
+});
+
+app.get('/api/measurements', async (req, res) => {
+  if (!store.ready) { res.status(503).json({ error: 'Database unavailable', db: store.status() }); return; }
+  const days = req.query.days === undefined || req.query.days === 'all' ? null : Number(req.query.days);
+  const context = req.query.context === undefined || req.query.context === 'all' ? null : req.query.context;
+  if ((days !== null && (!Number.isInteger(days) || days < 1 || days > 3650)) || (context !== null && !isContext(context))) {
+    res.status(400).json({ error: 'Invalid days or context' });
+    return;
+  }
+  const rows = await store.list({ days, context, limit: 500 });
+  if (!rows) { res.status(503).json({ error: 'Database unavailable', db: store.status() }); return; }
+  res.json({ db: store.status(), measurements: rows });
+});
+
+app.patch('/api/measurements/:id', async (req, res) => {
+  if (!store.ready) { res.status(503).json({ error: 'Database unavailable' }); return; }
+  const id = Number(req.params.id);
+  const { context, note } = req.body ?? {};
+  if (!Number.isSafeInteger(id) || (context !== undefined && !isContext(context)) || (note !== undefined && !isNote(note))) {
+    res.status(400).json({ error: 'Invalid id, context or note' });
+    return;
+  }
+  const updated = await store.update(id, { context, note: typeof note === 'string' ? note.trim() : undefined });
+  if (!updated) { res.status(404).json({ error: 'Measurement not found' }); return; }
+  if (lastResult && 'id' in lastResult.result && lastResult.result.id === id) lastResult = { result: updated, saved: true };
+  broadcast({ type: 'measurements_changed' });
+  res.json(updated);
+});
+
+app.delete('/api/measurements/:id', async (req, res) => {
+  if (!store.ready) { res.status(503).json({ error: 'Database unavailable' }); return; }
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id)) { res.status(400).json({ error: 'Invalid id' }); return; }
+  if (!(await store.remove(id))) { res.status(404).json({ error: 'Measurement not found' }); return; }
+  if (lastResult && 'id' in lastResult.result && lastResult.result.id === id) lastResult = null;
+  broadcast({ type: 'measurements_changed' });
+  broadcast({ type: 'measurement', data: measurementPayload() });
+  res.status(204).end();
+});
+
 const publicDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public');
-app.use(express.static(publicDirectory, { index: 'index.html' }));
+app.use(express.static(publicDirectory, { index: 'index.html', extensions: ['html'] }));
 
 server.on('upgrade', (request, socket, head) => {
   let pathname: string;
@@ -217,6 +414,8 @@ wss.on('connection', (client: AliveWebSocket) => {
     history: history.slice(-120),
     waveform: { device_id: waveDeviceId, sample_rate_hz: WAVE_RATE_HZ,
                 last_received_at: latestWaveAt, points: waveHistory.slice(-800) },
+    analysis: analysisState,
+    measurement: measurementPayload(),
   }));
 });
 
@@ -232,12 +431,17 @@ const heartbeat = setInterval(() => {
     connection.ping();
   }
 }, 30000);
-server.on('close', () => clearInterval(heartbeat));
+server.on('close', () => {
+  clearInterval(heartbeat);
+  clearInterval(analysisTimer);
+});
+
+void store.start(() => broadcast({ type: 'measurement', data: measurementPayload() }));
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? '0.0.0.0';
 server.listen(port, host, () => {
-  console.log(`Stage 5 dashboard listening at http://localhost:${port}`);
-  console.log('GET /, /health, /api/latest, /api/history, /api/waveform');
-  console.log('POST /api/telemetry, POST /api/waveform, WebSocket /ws');
+  console.log(`Pulseboard listening at http://localhost:${port}`);
+  console.log('GET /, /health, /api/latest, /api/history, /api/waveform, /api/analysis, /api/measurements');
+  console.log('POST /api/telemetry, /api/waveform, /api/measurements/start, /api/measurements/cancel; WebSocket /ws');
 });

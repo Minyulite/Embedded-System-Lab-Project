@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#141415" />
+  <title>Pulseboard — Measure</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="module" src="/measure.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M3 16h6l4-9 6 18 4-9h6" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span>pulseboard</span>
+      </div>
+
+      <nav class="nav" aria-label="Pages">
+        <span class="nav-caption">Live</span>
+        <a class="nav-item" href="/">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+          Live overview
+        </a>
+        <a class="nav-item" href="/#signal">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          Signal monitor
+        </a>
+        <a class="nav-item" href="/#analysis">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+          Analysis
+        </a>
+        <span class="nav-caption nav-caption-gap">Measurements</span>
+        <a class="nav-item is-active" aria-current="page" href="/measure">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+          Measure
+        </a>
+        <a class="nav-item" href="/measure#history">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+          History
+        </a>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="sidebar-status">
+        <span class="status-dot" id="sidebarDot"></span>
+        <div><strong id="sideStatus">Connecting</strong><small>Local telemetry system</small></div>
+      </div>
+      <p class="sidebar-note">STM32 → ESP32-S3 → server<br />Local development build</p>
+    </aside>
+
+    <main class="main" id="top">
+      <header class="topbar">
+        <div class="breadcrumbs">Measurements <span>/</span> Measure</div>
+        <div class="topbar-right">
+          <span class="mono muted" id="clock">--:--:--</span>
+          <span class="pill" id="connectionPill"><span class="status-dot"></span><span id="connectionText">Connecting</span></span>
+        </div>
+      </header>
+
+      <section class="intro">
+        <div>
+          <h1>Measure</h1>
+          <p class="subtitle">Take a 30-second spot check and see how it compares with your own earlier measurements</p>
+        </div>
+      </section>
+
+      <section class="measure" id="measure" aria-label="Measure">
+        <article class="panel">
+          <div id="measureIdle">
+            <div class="measure-intro">
+              <h2>Take a measurement</h2>
+              <p class="subtitle">Rest a fingertip on the sensor for about 30 seconds. Say when you are measuring, so the result is compared only with similar measurements</p>
+            </div>
+            <form class="measure-form" id="measureForm">
+              <fieldset class="chips" id="contextPicker">
+                <legend class="visually-hidden">When are you measuring</legend>
+                <label><input type="radio" name="context" value="rest" checked /><span>At rest</span></label>
+                <label><input type="radio" name="context" value="after_exercise" /><span>After exercise</span></label>
+                <label><input type="radio" name="context" value="woke_up" /><span>Just woke up</span></label>
+                <label><input type="radio" name="context" value="unwell" /><span>Feeling unwell</span></label>
+                <label><input type="radio" name="context" value="other" /><span>Other</span></label>
+              </fieldset>
+              <div class="measure-row">
+                <input class="text-input" id="measureNote" type="text" maxlength="200" placeholder="Note, optional" autocomplete="off" />
+                <button class="button button-primary" type="submit" id="measureStart">Start measurement</button>
+              </div>
+              <p class="measure-message" id="measureMessage"></p>
+            </form>
+          </div>
+
+          <div class="measure-running" id="measureRunning" hidden>
+            <div class="measure-step"><strong id="measurePhase">Waiting for a finger</strong><span class="mono muted" id="measureContextLabel"></span></div>
+            <p class="coach" id="measureCoach">Place a fingertip over the whole sensor</p>
+            <div class="progress" id="measureProgress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="measureBar"></span></div>
+            <div class="measure-live">
+              <span>Heart rate <strong class="mono" id="measureLiveBpm">—</strong></span>
+              <span>SpO₂ <strong class="mono" id="measureLiveSpo2">—</strong></span>
+              <span>Signal <strong id="measureLiveQuality">—</strong></span>
+              <span class="mono muted measure-left" id="measureLeft"></span>
+            </div>
+            <button class="button" id="measureCancel" type="button">Cancel</button>
+          </div>
+
+          <div class="measure-result" id="measureResult" hidden>
+            <div class="result-head">
+              <div><span class="panel-meta mono" id="resultWhen"></span><h2 id="resultTitle">Result</h2></div>
+              <span class="quality-tag" id="resultQuality"></span>
+            </div>
+            <div class="result-grid">
+              <div class="result-item">
+                <span class="metric-label">Heart rate</span>
+                <div class="metric-value"><span id="resultBpm">—</span><span class="unit">BPM</span></div>
+                <small class="mono muted" id="resultBpmRange"></small>
+                <p class="compare-line" id="resultBpmCompare"></p>
+              </div>
+              <div class="result-item">
+                <span class="metric-label">SpO₂ demo estimate</span>
+                <div class="metric-value"><span id="resultSpo2">—</span><span class="unit">%</span></div>
+                <small class="warn">Uncalibrated</small>
+                <p class="compare-line" id="resultSpo2Compare"></p>
+              </div>
+              <div class="result-item">
+                <span class="metric-label">Skin temperature, fingertip</span>
+                <div class="metric-value"><span id="resultTemp">—</span><span class="unit">°C</span></div>
+                <small class="muted" id="resultTempNote"></small>
+                <p class="compare-line" id="resultTempCompare"></p>
+              </div>
+              <div class="result-item">
+                <span class="metric-label">Breathing and variability</span>
+                <dl class="result-extra">
+                  <div><dt>Respiration</dt><dd class="mono" id="resultResp">—</dd></div>
+                  <div><dt>RMSSD</dt><dd class="mono" id="resultRmssd">—</dd></div>
+                </dl>
+              </div>
+            </div>
+            <p class="result-advice" id="resultAdvice"></p>
+            <p class="caveat">Sensor readings can be off, especially with movement, cold fingers or too much pressure. These are observations from your own measurements, not a medical assessment</p>
+            <div class="result-actions">
+              <button class="button button-primary" type="button" id="measureAgain">Measure again</button>
+              <span class="mono muted" id="resultSaved"></span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+
+      <section class="section" id="history" aria-label="Measurement history">
+        <div class="section-head">
+          <div>
+            <h2>History</h2>
+            <p class="subtitle">Each dot is one measurement. Dots are not joined, because nothing was measured in between. A hollow dot had an unsteady signal</p>
+          </div>
+          <span class="stream"><span class="status-dot" id="dbDot"></span><strong id="dbStatus">Database connecting</strong></span>
+        </div>
+        <div class="history-controls">
+          <div class="chips" id="historyContext" role="group" aria-label="Context">
+            <button type="button" class="chip is-on" data-value="all">All</button>
+            <button type="button" class="chip" data-value="rest">At rest</button>
+            <button type="button" class="chip" data-value="after_exercise">After exercise</button>
+            <button type="button" class="chip" data-value="woke_up">Just woke up</button>
+            <button type="button" class="chip" data-value="unwell">Feeling unwell</button>
+            <button type="button" class="chip" data-value="other">Other</button>
+          </div>
+          <div class="chips" id="historyRange" role="group" aria-label="Time range">
+            <button type="button" class="chip" data-value="7">7 days</button>
+            <button type="button" class="chip is-on" data-value="30">30 days</button>
+            <button type="button" class="chip" data-value="all">All</button>
+          </div>
+        </div>
+        <div class="trend-grid history-charts">
+          <article class="panel">
+            <div class="panel-head"><div><h3>Heart rate</h3><span class="panel-meta" id="usualBpm">BPM</span></div></div>
+            <div class="plot plot-trend"><canvas id="historyBpm" role="img" aria-label="Heart rate per measurement"></canvas><div class="plot-empty" id="historyBpmEmpty">No measurements yet</div></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><h3>SpO₂ demo estimate</h3><span class="panel-meta" id="usualSpo2">%, uncalibrated</span></div></div>
+            <div class="plot plot-trend"><canvas id="historySpo2" role="img" aria-label="SpO2 per measurement"></canvas><div class="plot-empty" id="historySpo2Empty">No measurements yet</div></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><h3>Skin temperature</h3><span class="panel-meta" id="usualTemp">°C, fingertip</span></div></div>
+            <div class="plot plot-trend"><canvas id="historyTemp" role="img" aria-label="Skin temperature per measurement"></canvas><div class="plot-empty" id="historyTempEmpty">No measurements yet</div></div>
+          </article>
+        </div>
+        <article class="panel">
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th>When</th><th>Context</th><th class="num">Heart rate</th><th class="num">SpO₂</th><th class="num">Skin temp</th>
+                <th>Signal</th><th>Compared with your usual</th><th>Note</th><th></th>
+              </tr></thead>
+              <tbody id="historyRows"><tr><td colspan="9" class="table-empty">No measurements yet</td></tr></tbody>
+            </table>
+          </div>
+          <p class="table-foot">* Skin temperature was still rising when measured, so it may read low and is left out of your usual. Unsteady measurements are not used for comparisons</p>
+        </article>
+      </section>
+
+      <footer class="footer">
+        <span>Measurements are stored in Postgres</span>
+        <span>For educational use only. BPM is estimated and SpO₂ is not clinically calibrated</span>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>
