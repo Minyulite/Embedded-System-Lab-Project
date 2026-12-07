@@ -3,48 +3,227 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0b1324" />
+  <meta name="theme-color" content="#141415" />
   <title>Pulseboard — Live sensor monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
   <link rel="stylesheet" href="/styles.css" />
   <script type="module" src="/app.js" defer></script>
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M3 16h6l4-9 6 18 4-9h6" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>pulse<span class="brand-muted">board</span></span></div>
-      <div class="nav-group"><span class="nav-caption">WORKSPACE</span><div class="nav-active"><span class="mini-icon">◫</span> Live overview <span class="nav-indicator"></span></div><div class="nav-subtle"><span class="mini-icon">≋</span> Signal monitor</div></div>
+      <div class="brand">
+        <span class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M3 16h6l4-9 6 18 4-9h6" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span>pulseboard</span>
+      </div>
+
+      <nav class="nav" aria-label="Pages">
+        <span class="nav-caption">Live</span>
+        <a class="nav-item is-active" aria-current="page" href="/">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+          Live overview
+        </a>
+        <a class="nav-item" href="/#signal">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          Signal monitor
+        </a>
+        <a class="nav-item" href="/#analysis">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+          Analysis
+        </a>
+        <span class="nav-caption nav-caption-gap">Measurements</span>
+        <a class="nav-item" href="/measure">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+          Measure
+        </a>
+        <a class="nav-item" href="/measure#history">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+          History
+        </a>
+      </nav>
+
       <div class="sidebar-spacer"></div>
-      <div class="sidebar-footer"><div class="status-dot" id="sidebarDot"></div><div><strong id="sideStatus">Connecting</strong><small>Local telemetry system</small></div></div>
-      <div class="sidebar-note">STM32 · ESP32-S3 · TypeScript<br/>Local development build</div>
+
+      <div class="sidebar-status">
+        <span class="status-dot" id="sidebarDot"></span>
+        <div><strong id="sideStatus">Connecting</strong><small>Local telemetry system</small></div>
+      </div>
+      <p class="sidebar-note">STM32 → ESP32-S3 → server<br />Local development build</p>
     </aside>
 
-    <main class="main-content">
-      <header class="topbar"><div class="breadcrumbs">Workspace <span>/</span> Live overview</div><div class="topbar-right"><span class="topbar-time" id="clock">--:--:--</span><span class="pill" id="connectionPill"><span class="status-dot"></span><span id="connectionText">Connecting</span></span></div></header>
-      <section class="intro"><div class="eyebrow"><span class="eyebrow-square"></span> REAL-TIME HEALTH TELEMETRY</div><div class="heading-row"><div><h1>Live sensor overview<span class="heading-period">.</span></h1><p class="subtitle">Measurements flowing from your STM32 through ESP32-S3 to this dashboard.</p></div><div class="updated-card"><span>LAST DEVICE UPDATE</span><strong id="lastUpdate">No data yet</strong><small id="deviceId">Device —</small></div></div></section>
+    <main class="main" id="top">
+      <header class="topbar">
+        <div class="breadcrumbs">Live <span>/</span> Live overview</div>
+        <div class="topbar-right">
+          <span class="mono muted" id="clock">--:--:--</span>
+          <span class="pill" id="connectionPill"><span class="status-dot"></span><span id="connectionText">Connecting</span></span>
+        </div>
+      </header>
 
-      <section class="health-banner" id="healthBanner" role="status" aria-live="polite"><span class="health-icon">●</span><div><strong id="healthTitle">Waiting for sensor readings</strong><p id="healthDescription">Start the STM32 and ESP32-S3 to stream live measurements.</p></div><span id="healthAge">—</span></section>
+      <section class="intro">
+        <div>
+          <h1>Live overview</h1>
+          <p class="subtitle">Readings from the STM32 board, relayed over Wi-Fi by the ESP32-S3</p>
+        </div>
+        <div class="last-reading">
+          <span>Last reading</span>
+          <strong class="mono" id="lastUpdate">No data yet</strong>
+          <small class="mono" id="deviceId">Device —</small>
+        </div>
+      </section>
+
+      <section class="health" id="healthBanner" role="status" aria-live="polite">
+        <span class="status-dot"></span>
+        <strong id="healthTitle">Waiting for sensor readings</strong>
+        <span class="health-desc" id="healthDescription">Start the STM32 and ESP32-S3 to stream live measurements</span>
+        <span class="mono muted health-age" id="healthAge">—</span>
+      </section>
+
+      <section class="alerts" id="alerts" aria-label="Active alerts" aria-live="polite" hidden></section>
 
       <section class="metrics" aria-label="Current readings">
-        <article class="metric-card temp-card"><div class="metric-header"><span>Body temperature sensor</span><span class="metric-icon">°</span></div><div class="metric-value"><span id="temperature">—</span><span class="unit">°C</span></div><div class="metric-bottom"><span class="metric-tag">KY-001</span><span>DS18B20</span></div></article>
-        <article class="metric-card"><div class="metric-header"><span>Heart rate estimate</span><span class="metric-icon icon-heart">♥</span></div><div class="metric-value"><span id="bpm">—</span><span class="unit">BPM</span></div><div class="metric-bottom"><span class="metric-tag" id="fingerTag">No finger</span><span>MAX30100</span></div></article>
-        <article class="metric-card"><div class="metric-header"><span>SpO₂ demo estimate</span><span class="metric-icon icon-drop">◈</span></div><div class="metric-value"><span id="spo2">—</span><span class="unit">%</span></div><div class="metric-bottom"><span class="metric-tag tag-warn">Uncalibrated</span><span>Not medical-grade</span></div></article>
-        <article class="metric-card"><div class="metric-header"><span>Optical sensor signal</span><span class="metric-icon">⌁</span></div><div class="optical-readings"><div><small>Infrared</small><strong id="ir">—</strong></div><div class="separator"></div><div><small>Red LED</small><strong id="red">—</strong></div></div><div class="metric-bottom"><span class="metric-tag">Raw 16-bit</span><span>MAX30100</span></div></article>
+        <article class="metric metric-primary">
+          <span class="metric-label">Heart rate estimate</span>
+          <div class="metric-value"><span id="bpm">—</span><span class="unit">BPM</span></div>
+          <div class="metric-foot"><span id="fingerTag">No finger</span><span class="mono">MAX30100</span></div>
+        </article>
+        <article class="metric">
+          <span class="metric-label">Body temperature</span>
+          <div class="metric-value"><span id="temperature">—</span><span class="unit">°C</span></div>
+          <div class="metric-foot"><span>KY-001</span><span class="mono">DS18B20</span></div>
+        </article>
+        <article class="metric">
+          <span class="metric-label">SpO₂ demo estimate</span>
+          <div class="metric-value"><span id="spo2">—</span><span class="unit">%</span></div>
+        </article>
+        <article class="metric">
+          <span class="metric-label">Optical signal, raw 16-bit</span>
+          <div class="optical">
+            <div><small><i class="dot dot-ir"></i>Infrared</small><strong id="ir">—</strong></div>
+            <div><small><i class="dot dot-red"></i>Red LED</small><strong id="red">—</strong></div>
+          </div>
+          <div class="metric-foot"><span></span><span class="mono">MAX30100</span></div>
+        </article>
       </section>
 
-      <section class="chart-grid">
-        <article class="panel"><div class="panel-head"><div><span class="panel-overline">MEASUREMENT TREND</span><h2>Temperature <span class="panel-unit">°C</span></h2></div><div class="legend"><i class="legend-dot teal"></i> Temperature</div></div><div class="plot-area"><canvas id="tempChart" role="img" aria-label="Temperature history chart"></canvas><div class="plot-empty" id="tempEmpty">Waiting for temperature history…</div></div><div class="chart-foot"><span>Recent readings</span><span>Last 2 minutes</span></div></article>
-        <article class="panel"><div class="panel-head"><div><span class="panel-overline">ESTIMATED PULSE RATE</span><h2>Heart rate <span class="panel-unit">BPM</span></h2></div><div class="legend"><i class="legend-dot violet"></i> BPM</div></div><div class="plot-area"><canvas id="bpmChart" role="img" aria-label="Heart rate estimate history chart"></canvas><div class="plot-empty" id="bpmEmpty">Waiting for a valid pulse estimate…</div></div><div class="chart-foot"><span>Gaps represent unavailable estimates</span><span>Last 2 minutes</span></div></article>
-        <article class="panel wide-panel"><div class="panel-head"><div><span class="panel-overline">SENSOR INTENSITY · NOT A PULSE WAVEFORM</span><h2>Optical readings <span class="panel-unit">relative scale</span></h2></div><div class="legend-group"><span class="legend"><i class="legend-dot amber"></i> Infrared</span><span class="legend"><i class="legend-dot pink"></i> Red</span></div></div><div class="plot-area optical-area"><canvas id="opticalChart" role="img" aria-label="Normalized infrared and red optical intensity history chart"></canvas><div class="plot-empty" id="opticalEmpty">Waiting for optical samples…</div></div><div class="chart-foot"><span>Each color independently normalized to show trends</span><span>1 Hz summary, separate from the 100 Hz waveform below</span></div></article>
+      <section class="section" aria-label="Trends">
+        <div class="section-head">
+          <div>
+            <h2>Trends</h2>
+            <p class="subtitle">1 Hz summary readings over the last 2 minutes. Gaps mark unavailable estimates</p>
+          </div>
+        </div>
+        <div class="trend-grid">
+          <article class="panel">
+            <div class="panel-head"><div><h3>Temperature</h3><span class="panel-meta">°C</span></div></div>
+            <div class="plot plot-trend"><canvas id="tempChart">Temperature history chart</canvas><div class="plot-empty" id="tempEmpty">Waiting for temperature history…</div></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><h3>Heart rate</h3><span class="panel-meta">BPM, estimated</span></div></div>
+            <div class="plot plot-trend"><canvas id="bpmChart">Heart rate estimate history chart</canvas><div class="plot-empty" id="bpmEmpty">Waiting for a valid pulse estimate…</div></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head">
+              <div><h3>Optical readings</h3><span class="panel-meta">Sensor intensity, not a pulse waveform</span></div>
+              <div class="legend"><span><i class="dot dot-ir"></i>IR</span><span><i class="dot dot-red"></i>Red</span></div>
+            </div>
+            <div class="plot plot-trend"><canvas id="opticalChart">Normalized infrared and red optical intensity history chart</canvas><div class="plot-empty" id="opticalEmpty">Waiting for optical samples…</div></div>
+          </article>
+        </div>
       </section>
-      <section class="wave-heading" aria-label="100 Hz optical waveform status">
-        <div><div class="eyebrow"><span class="eyebrow-square"></span> STAGE 5 · HIGH-FREQUENCY PPG STREAM</div><h2>Optical pulse waveform<span class="heading-period">.</span></h2><p class="subtitle">Raw IR/RED samples at a nominal 100 Hz, plus a baseline-removed AC view. This is a photoplethysmogram (PPG), not an ECG.</p></div>
-        <div class="wave-info"><span id="waveDot" class="status-dot"></span><strong id="waveStreamStatus">Waiting for waveform packets</strong><small id="waveStreamAge">No packets yet</small></div>
+
+      <section class="section" id="signal" aria-label="100 Hz PPG graphs">
+        <div class="section-head">
+          <div>
+            <h2>Pulse waveform</h2>
+            <p class="subtitle">Infrared and red samples from the MAX30100 at a nominal 100 Hz. A photoplethysmogram (PPG), not an ECG</p>
+          </div>
+          <div class="stream"><span id="waveDot" class="status-dot"></span><strong id="waveStreamStatus">Waiting for waveform packets</strong><small class="mono" id="waveStreamAge">No packets yet</small></div>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div><h3>AC pulse waveform</h3><span class="panel-meta">Raw minus a DC estimate, baseline removed in the browser. Ticks mark detected beats</span></div>
+            <div class="legend"><span><i class="dot dot-ir"></i>Infrared</span><span><i class="dot dot-red"></i>Red</span></div>
+          </div>
+          <div class="plot plot-main"><canvas id="acWaveChart">DC removed infrared and red PPG samples over five seconds</canvas><div class="plot-empty" id="acWaveEmpty">Place a finger on the MAX30100 to see pulse oscillations</div></div>
+          <div class="panel-foot"><span>EMA baseline α = 0.01 at 100 Hz, not the STM32 BPM filter</span><span class="mono" id="waveSamples">0 samples</span></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div><h3>Raw optical waveform</h3><span class="panel-meta">Original 16-bit sensor values, separate vertical scale per LED</span></div>
+            <div class="legend"><span><i class="dot dot-ir"></i>Infrared</span><span><i class="dot dot-red"></i>Red</span></div>
+          </div>
+          <div class="plot plot-raw"><canvas id="rawWaveChart">Original raw infrared and red PPG samples over five seconds</canvas><div class="plot-empty" id="rawWaveEmpty">Waiting for raw 100 Hz waveform packets…</div></div>
+        </article>
       </section>
-      <section class="chart-grid waveform-grid" aria-label="100 Hz PPG graphs">
-        <article class="panel wide-panel"><div class="panel-head"><div><span class="panel-overline">ORIGINAL SENSOR DATA · 100 HZ NOMINAL</span><h2>Raw optical waveform <span class="panel-unit">16-bit IR / red</span></h2></div><div class="legend-group"><span class="legend"><i class="legend-dot amber"></i> Infrared</span><span class="legend"><i class="legend-dot pink"></i> Red</span></div></div><div class="plot-area wave-plot"><canvas id="rawWaveChart" role="img" aria-label="Original raw infrared and red PPG samples over five seconds"></canvas><div class="plot-empty" id="rawWaveEmpty">Waiting for raw 100 Hz waveform packets…</div></div><div class="chart-foot"><span>Independent vertical scales per LED (for visibility)</span><span>Last 5 seconds · nominal sample time</span></div></article>
-        <article class="panel wide-panel"><div class="panel-head"><div><span class="panel-overline">BASELINE REMOVED · BROWSER-SIDE EMA</span><h2>AC pulse waveform <span class="panel-unit">raw − DC estimate</span></h2></div><div class="legend-group"><span class="legend"><i class="legend-dot amber"></i> Infrared AC</span><span class="legend"><i class="legend-dot pink"></i> Red AC</span></div></div><div class="plot-area wave-plot"><canvas id="acWaveChart" role="img" aria-label="DC removed infrared and red PPG samples over five seconds"></canvas><div class="plot-empty" id="acWaveEmpty">Place a finger on the MAX30100 to see pulse oscillations…</div></div><div class="chart-foot"><span>EMA baseline α=0.01 at nominal 100 Hz; not the STM32 BPM filter</span><span id="waveSamples">0 samples</span></div></article>
+
+      <section class="section" id="analysis" aria-label="Analysis">
+        <div class="section-head">
+          <div>
+            <h2>Analysis</h2>
+            <p class="subtitle">Computed on the server from the 100 Hz waveform. Educational estimates, not medical measurements</p>
+          </div>
+        </div>
+
+        <div class="stat-grid">
+          <article class="metric">
+            <span class="metric-label">Signal quality</span>
+            <div class="metric-value"><span id="qualityLevel">—</span><span class="unit mono" id="qualityScore"></span></div>
+            <div class="metric-foot"><span id="qualityReason">Waiting for waveform</span><span class="mono" id="perfusion">PI —</span></div>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Heart rate, three methods</span>
+            <dl class="compare">
+              <div><dt>Beat detection</dt><dd class="mono" id="beatBpm">—</dd></div>
+              <div><dt>Spectrum peak</dt><dd class="mono" id="spectralBpm">—</dd></div>
+              <div><dt>STM32 firmware</dt><dd class="mono" id="stm32Bpm">—</dd></div>
+            </dl>
+            <div class="metric-foot"><span>Beat detection vs STM32</span><span class="mono" id="bpmDiff">—</span></div>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Respiration rate</span>
+            <div class="metric-value"><span id="respRate">—</span><span class="unit">breaths/min</span></div>
+            <div class="metric-foot"><span>From baseline wander, 20 s window</span><span class="mono" id="respConfidence">—</span></div>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Temperature reading</span>
+            <div class="metric-value"><span id="tempState">—</span></div>
+            <div class="metric-foot"><span>Slope over the last minute</span><span class="mono" id="tempSlope">—</span></div>
+          </article>
+        </div>
+
+        <div class="analysis-grid">
+          <article class="panel">
+            <div class="panel-head">
+              <div><h3>Heart rate variability</h3><span class="panel-meta">Beat-to-beat intervals over the last 5 minutes. Needs about a minute of still signal</span></div>
+            </div>
+            <dl class="hrv">
+              <div><dt>RMSSD</dt><dd class="mono"><span id="rmssd">—</span><small>ms</small></dd></div>
+              <div><dt>SDNN</dt><dd class="mono"><span id="sdnn">—</span><small>ms</small></dd></div>
+              <div><dt>pNN50</dt><dd class="mono"><span id="pnn50">—</span><small>%</small></dd></div>
+              <div><dt>Mean interval</dt><dd class="mono"><span id="meanNn">—</span><small>ms</small></dd></div>
+            </dl>
+            <div class="plot plot-tacho"><canvas id="tachoChart">Beat-to-beat interval chart</canvas><div class="plot-empty" id="tachoEmpty">Collecting beats…</div></div>
+            <div class="panel-foot"><span>Each point is one interval between beats</span><span class="mono" id="hrvCount">0 / 30 intervals</span></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head">
+              <div><h3>Frequency spectrum</h3><span class="panel-meta">AC signal, last 10 s, 0.5–4 Hz</span></div>
+            </div>
+            <div class="plot plot-spectrum"><canvas id="spectrumChart">Pulse frequency spectrum</canvas><div class="plot-empty" id="spectrumEmpty">Needs 6 s of signal…</div></div>
+            <div class="panel-foot"><span>The tallest peak is the heart rate</span><span class="mono" id="spectrumPeak">—</span></div>
+          </article>
+        </div>
       </section>
-      <footer class="page-footer"><span><span class="footer-bullet"></span> End-to-end prototype · Data stored temporarily in server memory</span><span>For educational use only. BPM is estimated; SpO₂ is not clinically calibrated.</span></footer>
+
+      <footer class="footer">
+        <span>End-to-end prototype. Live data is kept temporarily in server memory</span>
+        <span>For educational use only. BPM is estimated and SpO₂ is not clinically calibrated</span>
+      </footer>
     </main>
   </div>
 </body>

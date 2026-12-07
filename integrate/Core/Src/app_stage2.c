@@ -71,9 +71,70 @@ static void Wave_Transmit(void)
 }
 
 
+/* Downlink frame from the ESP32 (same '@...*XX\n' XOR envelope):
+ * @B,<0|1>*XX\n  -> 1 = sound the buzzer. The ESP32 repeats it while the
+ * dashboard wants the buzzer on; Stage 1 switches it off ~2 s after the last one.
+ * USART1 is polled (no interrupt configured); frames repeat, so a byte lost
+ * while the main loop is busy only costs one repeat.
+ */
+#define RX_LINE_CAPACITY 16U
+static char s_rx_line[RX_LINE_CAPACITY];
+static uint8_t s_rx_len;
+static uint8_t s_rx_discard;
+
+static int Hex_Nibble(char c)
+{
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+    if (c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+    return -1;
+}
+
+static void Rx_HandleLine(const char *line)
+{
+    if (line[0] != '@') { return; }
+    const char *star = strrchr(line, '*');
+    if (star == NULL || strlen(star) != 3U) { return; }
+    const int hi = Hex_Nibble(star[1]);
+    const int lo = Hex_Nibble(star[2]);
+    if (hi < 0 || lo < 0) { return; }
+    uint8_t checksum = 0U;
+    for (const char *p = line + 1; p < star; ++p) { checksum ^= (uint8_t)*p; }
+    if (checksum != (uint8_t)((hi << 4) | lo)) { return; }
+    if ((star - line) == 4 && line[1] == 'B' && line[2] == ',' &&
+        (line[3] == '0' || line[3] == '1')) {
+        AppStage1_SetRemoteBuzzer((uint8_t)(line[3] == '1'));
+    }
+}
+
+static void Rx_Poll(void)
+{
+    while ((USART1->SR & (USART_SR_RXNE | USART_SR_ORE)) != 0U) {
+        const uint32_t sr = USART1->SR;
+        const char c = (char)USART1->DR; /* reading DR also clears ORE */
+        if ((sr & (USART_SR_ORE | USART_SR_FE | USART_SR_NE)) != 0U) {
+            s_rx_discard = 1U; /* damaged byte: drop this line */
+            continue;
+        }
+        if (c == '\r') { continue; }
+        if (c == '\n') {
+            if (s_rx_discard == 0U && s_rx_len != 0U) {
+                s_rx_line[s_rx_len] = '\0';
+                Rx_HandleLine(s_rx_line);
+            }
+            s_rx_len = 0U;
+            s_rx_discard = 0U;
+        } else if (s_rx_discard == 0U) {
+            if (s_rx_len + 1U < RX_LINE_CAPACITY) { s_rx_line[s_rx_len++] = c; }
+            else { s_rx_discard = 1U; }
+        }
+    }
+}
+
 void AppStage2_Loop(void)
 {
     const uint32_t now = HAL_GetTick();
+    Rx_Poll();
     /* Frequent raw waveform packets are independent of 1 Hz telemetry. */
     if ((uint32_t)(now - s_last_wave_tx_ms) >= WAVE_UART_PERIOD_MS) {
         /* Preserve the 100 ms schedule instead of accumulating jitter. */
