@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <WiFi.h>
 #include <WiFiClient.h>
+#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,7 +12,9 @@
 // EDIT THESE 3 SETTINGS. Use the PC's Wi-Fi IPv4 address, not localhost.
 constexpr char WIFI_SSID[] = "x";
 constexpr char WIFI_PASSWORD[] = "x";
-constexpr char SERVER_BASE_URL[] = "http://10.40.173.13:8080";
+// Server base URL, no trailing slash. http:// = PC on the same Wi-Fi (LAN, fastest);
+// https:// = a Cloudflare tunnel URL.
+constexpr char SERVER_BASE_URL[] = "http://YOUR-PC-IP:8080";
 
 constexpr int UART_RX_PIN = 17;             // STM32 PA9 (USART1 TX) -> GPIO17
 constexpr int UART_TX_PIN = 18;             // optional STM32 PA10 (USART1 RX)
@@ -19,7 +22,7 @@ constexpr uint32_t UART_BAUD = 115200;
 constexpr size_t UART_LINE_CAPACITY = 256;
 constexpr uint16_t MAX_WAVE_PER_UART_FRAME = 10;
 constexpr uint16_t WAVE_QUEUE_CAPACITY = 512;     // ~5 seconds at 100 Hz
-constexpr uint16_t MAX_WAVE_PER_HTTP_POST = 100;  // bounded JSON requests
+constexpr uint16_t MAX_WAVE_PER_HTTP_POST = 200;  // must be <= server WAVE_POST_MAX; larger batches beat slow tunnel latency
 constexpr uint32_t WAVE_HTTP_INTERVAL_MS = 500;
 constexpr uint32_t WAVE_FLUSH_AGE_MS = 700;
 
@@ -234,15 +237,28 @@ static String buildSummaryJson(const SensorReading &r) {
 
 // A bounded HTTP POST; returns HTTP response code (negative on transport error).
 static int httpPostJson(const String &path, const String &body, String *response = nullptr) {
-  WiFiClient client;
+  // The client follows SERVER_BASE_URL: http:// uses a plain socket (LAN), https://
+  // uses one kept-alive TLS session (a fresh handshake per POST took 1-2 s and made
+  // the waveform queue drop samples).
+  static WiFiClient plainClient;
+  static WiFiClientSecure tlsClient;
+  static bool tlsReady = false;
+  const bool useTls = strncmp(SERVER_BASE_URL, "https://", 8) == 0;
+  WiFiClient &client = useTls ? static_cast<WiFiClient &>(tlsClient) : plainClient;
+  if (useTls && !tlsReady) {
+    tlsClient.setInsecure();  // lab use: skip certificate validation
+    tlsReady = true;
+  }
   HTTPClient http;
-  http.setTimeout(1200);
+  http.setReuse(true);
+  http.setTimeout(useTls ? 4000 : 1200);  // internet HTTPS needs more than the LAN
   String url = String(SERVER_BASE_URL) + path;
   if (!http.begin(client, url)) return -1;
   http.addHeader("Content-Type", "application/json");
   int status = http.POST(body);
   if (response && status >= 200 && status < 300) *response = http.getString();
   http.end();
+  if (status < 0) client.stop();  // drop a broken connection so the next POST reconnects
   return status;
 }
 
@@ -271,7 +287,7 @@ static void sendBuzzerCommand() {
 static void postSummary() {
   if (!hasSummary || WiFi.status() != WL_CONNECTED) return;
   uint32_t now = millis();
-  if (lastSummaryTry != 0U && now - lastSummaryTry < 500U) return;
+  if (lastSummaryTry != 0U && now - lastSummaryTry < 2000U) return;  // server marks the device stale after 5 s
   lastSummaryTry = now;
   SensorReading sending = pendingSummary;
   String response;
