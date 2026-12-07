@@ -54,7 +54,7 @@ const RULES: Rule[] = [
       ? { severity: x.temperature > LIMITS.tempCritical ? 'critical' : 'warning',
           message: `Temperature above ${LIMITS.tempHigh} °C (${x.temperature.toFixed(1)} °C)` } : null },
   { code: 'spo2_low', holdMs: 10000, check: (x) => physiological(x) && x.spo2 !== null && x.spo2 < LIMITS.spo2Low
-      ? { severity: 'warning', message: `SpO₂ demo estimate below ${LIMITS.spo2Low}% (${x.spo2.toFixed(1)}%, uncalibrated)` } : null },
+      ? { severity: 'warning', message: `SpO₂ demo estimate below ${LIMITS.spo2Low}% (${x.spo2.toFixed(1)}%)` } : null },
 ];
 
 export class AlertEngine {

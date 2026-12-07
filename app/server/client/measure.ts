@@ -308,7 +308,7 @@ function renderHistory(): void {
   const usualLabel = (u: { value: number; n: number } | null, unit: string, digits: number, fallback: string) =>
     u ? `${unit}. Dashed line: your usual ${CONTEXT_PHRASE[historyContext as Context]}, ${u.value.toFixed(digits)} (median of ${u.n})` : fallback;
   setText('usualBpm', usualLabel(uBpm, 'BPM', 0, historyContext === 'all' ? 'BPM. Pick one context to see your usual' : 'BPM'));
-  setText('usualSpo2', usualLabel(uSpo2, '%, uncalibrated', 1, '%, uncalibrated'));
+  setText('usualSpo2', usualLabel(uSpo2, '%', 1, '%'));
   setText('usualTemp', usualLabel(uTemp, '°C, fingertip', 1, '°C, fingertip'));
   drawDots('historyBpm', 'historyBpmEmpty', toPoints((r) => r.bpm, ' BPM', 0), uBpm?.value ?? null, 0);
   drawDots('historySpo2', 'historySpo2Empty', toPoints((r) => r.spo2, '%', 1), uSpo2?.value ?? null, 0);
