@@ -12,8 +12,9 @@
 // EDIT THESE 3 SETTINGS. Use the PC's Wi-Fi IPv4 address, not localhost.
 constexpr char WIFI_SSID[] = "x";
 constexpr char WIFI_PASSWORD[] = "x";
-// Friend's server over a Cloudflare quick tunnel (HTTPS). No trailing slash.
-constexpr char SERVER_BASE_URL[] = "https://YOUR-SERVER.trycloudflare.com";
+// Server base URL, no trailing slash. http:// = PC on the same Wi-Fi (LAN, fastest);
+// https:// = a Cloudflare tunnel URL.
+constexpr char SERVER_BASE_URL[] = "http://YOUR-PC-IP:8080";
 
 constexpr int UART_RX_PIN = 17;             // STM32 PA9 (USART1 TX) -> GPIO17
 constexpr int UART_TX_PIN = 18;             // optional STM32 PA10 (USART1 RX)
@@ -236,17 +237,21 @@ static String buildSummaryJson(const SensorReading &r) {
 
 // A bounded HTTP POST; returns HTTP response code (negative on transport error).
 static int httpPostJson(const String &path, const String &body, String *response = nullptr) {
-  // One TLS session kept alive across requests: a fresh handshake per POST
-  // took 1-2 s and made the waveform queue drop samples.
-  static WiFiClientSecure client;
-  static bool clientReady = false;
-  if (!clientReady) {
-    client.setInsecure();  // lab use: skip certificate validation
-    clientReady = true;
+  // The client follows SERVER_BASE_URL: http:// uses a plain socket (LAN), https://
+  // uses one kept-alive TLS session (a fresh handshake per POST took 1-2 s and made
+  // the waveform queue drop samples).
+  static WiFiClient plainClient;
+  static WiFiClientSecure tlsClient;
+  static bool tlsReady = false;
+  const bool useTls = strncmp(SERVER_BASE_URL, "https://", 8) == 0;
+  WiFiClient &client = useTls ? static_cast<WiFiClient &>(tlsClient) : plainClient;
+  if (useTls && !tlsReady) {
+    tlsClient.setInsecure();  // lab use: skip certificate validation
+    tlsReady = true;
   }
   HTTPClient http;
   http.setReuse(true);
-  http.setTimeout(4000);  // HTTPS over the internet needs more than the LAN 1200 ms
+  http.setTimeout(useTls ? 4000 : 1200);  // internet HTTPS needs more than the LAN
   String url = String(SERVER_BASE_URL) + path;
   if (!http.begin(client, url)) return -1;
   http.addHeader("Content-Type", "application/json");

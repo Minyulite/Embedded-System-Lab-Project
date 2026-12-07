@@ -239,9 +239,10 @@ app.post('/api/telemetry', (req, res) => {
   if (history.length > HISTORY_LIMIT) history.shift();
 
   // Keep Stage 3's response shape for the existing ESP32-S3 uploader.
-  // `buzzer` tells the ESP32 to sound the STM32 buzzer: the finger left the sensor mid-measurement.
+  // `buzzer` tells the ESP32 to sound the STM32 buzzer while a measurement is active and there is
+  // no finger on the sensor: not placed yet after pressing Start, or lifted mid-measurement.
   // Checked against this reading so it stops the moment the finger returns.
-  const buzzer = measurement?.phase === 'measuring' && (measurement.lifted || !latest.finger_detected);
+  const buzzer = measurement?.active === true && (measurement.lifted || !latest.finger_detected);
   res.status(200).json({ received: true, sequence: latest.sequence, buzzer });
   broadcast({ type: 'telemetry', data: latest });
 
