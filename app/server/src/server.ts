@@ -48,7 +48,7 @@ type AnalysisState = {
 
 const WAVE_RATE_HZ = 100;
 const WAVE_HISTORY_LIMIT = 3000; // 30 seconds at 100 Hz, enough for respiration
-const WAVE_POST_MAX = 100;
+const WAVE_POST_MAX = 200; // larger batches let the ESP32 keep up over a high-latency tunnel
 const STALE_MS = 5000;
 let waveDeviceId: string | null = null;
 let latestWaveAt: string | null = null;
