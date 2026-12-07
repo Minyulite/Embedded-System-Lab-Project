@@ -49,6 +49,12 @@ uint8_t AppStage1_Init(void);
 /* Call continuously from main while(1); do not add HAL_Delay(800). */
 void AppStage1_Loop(void);
 
+/* Remote buzzer request (from the dashboard via the ESP32). The buzzer stays
+ * on only while this is refreshed: it switches itself off ~2 s after the last
+ * call with on != 0, so a lost link can never leave it sounding.
+ */
+void AppStage1_SetRemoteBuzzer(uint8_t on);
+
 /* Snapshot for subsequent ESP32 UART integration. */
 void AppStage1_GetLatest(AppStage1_Data *out);
 

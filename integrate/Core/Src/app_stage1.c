@@ -42,8 +42,11 @@ extern UART_HandleTypeDef huart2;
 #define UART_PRINT_MS           1000U
 #define MAX_POLL_MS              5U
 #define BUZZER_SELFTEST_MS       200U
+#define REMOTE_BUZZER_TIMEOUT_MS 2000U
 
 static AppStage1_Data g_data;
+static volatile uint8_t g_remote_buzzer = 0U;
+static volatile uint32_t g_remote_buzzer_ms = 0U;
 static uint8_t g_temp_pending = 0U;
 static uint32_t g_temp_started_ms = 0U;
 static uint32_t g_last_max_poll_ms = 0U;
@@ -411,12 +414,21 @@ static uint8_t PPG_Estimate(float *bpm, float *ratio, float *spo2_demo)
 }
 
 /* ----------------- Buzzer, debug output, application ----------------- */
+void AppStage1_SetRemoteBuzzer(uint8_t on)
+{
+    g_remote_buzzer = on;
+    if (on != 0U) { g_remote_buzzer_ms = HAL_GetTick(); }
+}
+
 static void Buzzer_Update(uint32_t now)
 {
-    /* A single startup chirp checks the transistor/buzzer circuit.
-     * No automatic medical alarm decisions are made at this stage.
+    /* A startup chirp checks the transistor/buzzer circuit. After that the
+     * buzzer only sounds while the dashboard keeps asking for it (finger lifted
+     * during a measurement); the request expires on its own if refreshes stop.
      */
-    uint8_t on = (uint32_t)(now - g_boot_ms) < BUZZER_SELFTEST_MS;
+    uint8_t remote = g_remote_buzzer != 0U &&
+                     (uint32_t)(now - g_remote_buzzer_ms) < REMOTE_BUZZER_TIMEOUT_MS;
+    uint8_t on = remote || (uint32_t)(now - g_boot_ms) < BUZZER_SELFTEST_MS;
     HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN,
                       on ? GPIO_PIN_SET : GPIO_PIN_RESET);
     g_data.buzzer_on = on;
@@ -487,7 +499,16 @@ uint8_t AppStage1_Init(void)
     g_ppg_count = 0U;
     g_wave_written = 0U;
     OW_InitTiming();
+    /* PA8 is not configured by the CubeMX-generated MX_GPIO_Init, so set it up
+     * here as a push-pull output (driven low) before using it. */
+    __HAL_RCC_GPIOA_CLK_ENABLE();
     HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_RESET);
+    GPIO_InitTypeDef buzzer_gpio = {0};
+    buzzer_gpio.Pin = BUZZER_PIN;
+    buzzer_gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    buzzer_gpio.Pull = GPIO_NOPULL;
+    buzzer_gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(BUZZER_PORT, &buzzer_gpio);
     if (!Max_Init()) { return 0U; }
     g_boot_ms = HAL_GetTick();
     g_last_max_poll_ms = g_boot_ms;

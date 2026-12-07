@@ -68,6 +68,20 @@ function run(m: Measurement, seconds: number, from: number, patch: (i: number) =
   check('times out', m.phase === 'failed' && (m.error ?? '').includes('two minutes'), `phase=${m.phase} error="${m.error}"`);
 }
 
+// 4b. `lifted` drives the buzzer: on while the finger is off during the count,
+// off when it returns, and off once the grace period expires and the count restarts.
+{
+  const m = new Measurement('stm32-01', 'rest', '', 0);
+  let t = run(m, 2, 0);
+  check('no buzzer before the finger leaves', !m.lifted, `lifted=${m.lifted}`);
+  t = run(m, 1, t, () => ({ finger: false, quality: 'none' }));
+  check('buzzer when finger lifts mid-count', m.lifted, `lifted=${m.lifted}`);
+  t = run(m, 1, t);
+  check('buzzer stops when finger returns', !m.lifted && m.phase === 'measuring', `lifted=${m.lifted} phase=${m.phase}`);
+  t = run(m, 5, t, () => ({ finger: false, quality: 'none' }));
+  check('buzzer stops when the grace period ends', !m.lifted && m.phase === 'waiting', `lifted=${m.lifted} phase=${m.phase}`);
+}
+
 // 5. Coach messages are actionable.
 check('coach for motion', coachFor({ deviceLive: true, finger: true, quality: 'poor', qualityReasons: ['Motion or pressure change'] }).includes('still'), '');
 check('coach for weak pulse', coachFor({ deviceLive: true, finger: true, quality: 'poor', qualityReasons: ['Weak pulse, press the finger more firmly'] }).includes('firmly'), '');

@@ -239,7 +239,10 @@ app.post('/api/telemetry', (req, res) => {
   if (history.length > HISTORY_LIMIT) history.shift();
 
   // Keep Stage 3's response shape for the existing ESP32-S3 uploader.
-  res.status(200).json({ received: true, sequence: latest.sequence });
+  // `buzzer` tells the ESP32 to sound the STM32 buzzer: the finger left the sensor mid-measurement.
+  // Checked against this reading so it stops the moment the finger returns.
+  const buzzer = measurement?.phase === 'measuring' && (measurement.lifted || !latest.finger_detected);
+  res.status(200).json({ received: true, sequence: latest.sequence, buzzer });
   broadcast({ type: 'telemetry', data: latest });
 
   console.log(`seq=${latest.sequence} temp=${latest.temperature_c ?? 'NA'}C ` +

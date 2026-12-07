@@ -233,7 +233,7 @@ static String buildSummaryJson(const SensorReading &r) {
 }
 
 // A bounded HTTP POST; returns HTTP response code (negative on transport error).
-static int httpPostJson(const String &path, const String &body) {
+static int httpPostJson(const String &path, const String &body, String *response = nullptr) {
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(1200);
@@ -241,8 +241,31 @@ static int httpPostJson(const String &path, const String &body) {
   if (!http.begin(client, url)) return -1;
   http.addHeader("Content-Type", "application/json");
   int status = http.POST(body);
+  if (response && status >= 200 && status < 300) *response = http.getString();
   http.end();
   return status;
+}
+
+// Dashboard -> STM32 buzzer command: '@B,<0|1>*XX\n' (same XOR envelope as the
+// STM32 frames). The STM32 turns the buzzer off by itself if it stops hearing
+// this, so it is repeated while on.
+constexpr uint32_t BUZZER_REPEAT_MS = 500;
+static bool buzzerWanted = false;
+static bool buzzerSentState = false;
+static uint32_t buzzerLastSendMs = 0;
+
+static void sendBuzzerCommand() {
+  const uint32_t now = millis();
+  const bool changed = buzzerWanted != buzzerSentState;
+  if (!changed && !(buzzerWanted && now - buzzerLastSendMs >= BUZZER_REPEAT_MS)) return;
+  char payload[8];
+  snprintf(payload, sizeof(payload), "B,%d", buzzerWanted ? 1 : 0);
+  uint8_t checksum = 0U;
+  for (const char *p = payload; *p; ++p) checksum ^= (uint8_t)*p;
+  Serial1.printf("@%s*%02X\n", payload, (unsigned)checksum);
+  buzzerSentState = buzzerWanted;
+  buzzerLastSendMs = now;
+  if (changed) Serial.printf("Buzzer command: %s\n", buzzerWanted ? "ON" : "OFF");
 }
 
 static void postSummary() {
@@ -251,8 +274,11 @@ static void postSummary() {
   if (lastSummaryTry != 0U && now - lastSummaryTry < 500U) return;
   lastSummaryTry = now;
   SensorReading sending = pendingSummary;
-  int status = httpPostJson("/api/telemetry", buildSummaryJson(sending));
+  String response;
+  int status = httpPostJson("/api/telemetry", buildSummaryJson(sending), &response);
   Serial.printf("POST seq=%lu status=%d\n", (unsigned long)sending.seq, status);
+  if (status >= 200 && status < 300) buzzerWanted = response.indexOf("\"buzzer\":true") >= 0;
+  else buzzerWanted = false;
   if (status >= 200 && status < 300 && hasSummary && pendingSummary.seq == sending.seq)
     hasSummary = false;
 }
@@ -309,7 +335,35 @@ void setup() {
   Serial.println("Stage 5: STM32 UART waveform + HTTP uploader");
 }
 
+static const char *wifiStatusName(wl_status_t s) {
+  switch (s) {
+    case WL_IDLE_STATUS: return "connecting";
+    case WL_NO_SSID_AVAIL: return "NO_SSID (network not found / not 2.4GHz)";
+    case WL_CONNECTED: return "connected";
+    case WL_CONNECT_FAILED: return "CONNECT_FAILED (wrong password?)";
+    case WL_CONNECTION_LOST: return "connection lost";
+    case WL_DISCONNECTED: return "disconnected";
+    default: return "other";
+  }
+}
+
+// TEMPORARY DIAGNOSTIC: shows Wi-Fi state every 3 s so a silent monitor
+// still proves the sketch is running. Remove once Wi-Fi works.
+static void printWifiStatus() {
+  static uint32_t lastPrint = 0;
+  const uint32_t now = millis();
+  if (now - lastPrint < 3000U) return;
+  lastPrint = now;
+  const wl_status_t s = WiFi.status();
+  Serial.printf("[%lus] WiFi: %s", (unsigned long)(now / 1000U), wifiStatusName(s));
+  if (s == WL_CONNECTED) {
+    Serial.printf("  ip=%s rssi=%d", WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
+  }
+  Serial.printf("  uart_rx_seen=%s\n", receivedSummary ? "yes" : "no");
+}
+
 void loop() {
+  printWifiStatus();
   readUart();
   if (WiFi.status() != WL_CONNECTED && millis() - lastWifiTry >= 5000U) {
     lastWifiTry = millis();
@@ -318,7 +372,9 @@ void loop() {
 
   // Drain the UART between the two HTTP requests where possible.
   postSummary();
+  sendBuzzerCommand();
   readUart();
   postWave();
+  sendBuzzerCommand();
   readUart();
 }

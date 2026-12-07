@@ -106,6 +106,11 @@ export class Measurement {
     return this.phase === 'waiting' || this.phase === 'settling' || this.phase === 'measuring';
   }
 
+  /** True while the finger is off the sensor during the counted window. The buzzer sounds until it returns or the grace period ends. */
+  get lifted(): boolean {
+    return this.phase === 'measuring' && this.liftedSince !== null;
+  }
+
   cancel(): void {
     if (this.active) this.phase = 'cancelled';
   }
